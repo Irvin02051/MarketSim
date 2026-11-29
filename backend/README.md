@@ -1769,3 +1769,62 @@ These manual checks verify the tested IBM flow only, not independent provider
 accuracy, universal symbol compatibility, corporate-action adjustments,
 public-display permission or comprehensive browser coverage. Automated frontend
 tests are not mounted-browser coverage.
+
+## Explicit quotes for discovered equities
+
+On the search page, eligible Equity / United States / USD matches can now load
+an end-of-day quote with a separate explicit click. Enable
+`DISCOVERED_QUOTES_ENABLED=true` on the backend and
+`VITE_DISCOVERED_QUOTES_ENABLED=true` in the frontend, along with the existing
+stock-search flags and backend-only provider key. Defaults remain false. History
+flags are independent. Legacy quotes can remain in demo mode; discovered quotes
+always request Alpha Vantage, with no fictional fallback. Flags are not authentication
+or permission for public display; this remains private local development.
+
+`GET /api/stocks/discovered/quote?selection_ref=…&symbol=…` accepts only those
+two parameters, once each. The backend resolves current cached search eligibility
+before quote access, even for warm quotes. Expired/evicted references return 409:
+search again explicitly. Invalid query parameters return 422; disabled or missing
+configuration returns 503. Existing safe upstream 429/502/504 mappings remain.
+Success and errors use Cache-Control: no-store. No client identity metadata is trusted.
+
+Quote caching is shared across legacy/provider discovery requests, keyed by mode
+and exact symbol, with six-hour TTL and 32-entry LRU capacity. At most three distinct
+quote requests are in flight; identical requests coalesce. Cache hits preserve
+the original fetched_at and consume no provider attempt. Failed attempts count
+against the shared rolling 20-attempt budget. No polling, retries or hidden searches.
+Use one worker; caches and budgets are process-local.
+
+Quote loading is independent of chart dates and does not clear history/metrics.
+Search/selection changes remove the quote panel, cancel browser waiting and ignore
+late responses. Duplicate clicks are gated. Refresh clears old quote values and
+requires an explicit click. Cancellation cannot undo an upstream attempt already
+started. Price, signed daily change, percent change, source, trading date, currency,
+retrieval time and cache status are displayed without new signals. Retrieval time
+does not establish market freshness. Legacy stock pages, AI research, watchlists
+and database constraints retain their existing symbol restrictions.
+
+Offline tests use synthetic fixtures and mocked transports. They do not establish
+live compatibility, independent price accuracy or comprehensive browser coverage.
+
+Later manual IBM check (not executed automatically):
+1. In private local configuration, enable search and discovered quote flags;
+   keep demo quotes and research disabled. Bind the backend to 127.0.0.1.
+2. Search IBM once and select the eligible equity. Confirm no GLOBAL_QUOTE-backed
+   application request occurs until clicking **Load end-of-day quote**.
+3. Click once; check IBM identity, alpha_vantage/end_of_day labels, trading date
+   versus fetched_at, and displayed values. Refresh once: expect cache reuse and
+   unchanged fetched_at within TTL. Search and uncached quotes consume attempts.
+4. Change search/selection while loading and verify no stale quote appears.
+   Check keyboard/status/mobile behavior and that charts/metrics remain visible.
+   On expiry search explicitly again; do not repeatedly retry quota failures.
+
+### User-reported IBM quote verification — November 29, 2026
+
+- The IBM quote displayed successfully with Alpha Vantage end-of-day provenance.
+- A subsequent load reported a cache hit with identical values and unchanged
+  `fetched_at`.
+
+These manual checks verify the observed IBM flow only, not every symbol,
+independent provider accuracy, comprehensive browser behavior or public-display
+permission. Offline mocked tests remain separate from this manual verification.

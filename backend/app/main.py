@@ -15,7 +15,13 @@ from pydantic import ValidationError
 from app.auth import Identity, IdentityVerifier, require_identity
 from app.gemini_client import DEFAULT_MODEL, GeminiClient, configured_client
 from app.historical_data import HistoricalInput, HistoricalResult, get_history
-from app.market_data import MarketData, ProviderBudget, Quote, QuoteError
+from app.market_data import (
+    DiscoveredQuote,
+    MarketData,
+    ProviderBudget,
+    Quote,
+    QuoteError,
+)
 from app.real_history import (
     DiscoveredHistoryResult,
     HistoricalService,
@@ -62,6 +68,7 @@ async def lifespan(app: FastAPI):
         app.state.stock_search = search
         service = MarketData(client, budget=budget)
         app.state.market_data = service
+        app.state.discovered_quotes_enabled = os.environ.get('DISCOVERED_QUOTES_ENABLED', 'false') == 'true'
         app.state.real_history_enabled = os.environ.get('REAL_HISTORY_ENABLED', 'false') == 'true'
         history = HistoricalService(client, budget=budget,
                                     mode='alpha_vantage' if app.state.real_history_enabled else 'demo')
@@ -133,6 +140,23 @@ async def search_stocks(request: Request, response: Response, q: str = '') -> Se
         return await request.app.state.stock_search.search(q)
     except QuoteError as error:
         raise HTTPException(status_code=error.status, detail=error.detail) from None
+
+
+@app.get('/api/stocks/discovered/quote', response_model=DiscoveredQuote)
+async def discovered_quote(request: Request, response: Response, selection_ref: str = '', symbol: str = ''):
+    headers = {'Cache-Control': 'no-store'}
+    response.headers.update(headers)
+    if set(request.query_params) != {'selection_ref', 'symbol'} or any(
+        len(request.query_params.getlist(field)) != 1 for field in ('selection_ref', 'symbol')
+    ):
+        raise HTTPException(422, 'Supply only selection_ref and symbol, once each.', headers=headers)
+    if not request.app.state.discovered_quotes_enabled:
+        raise HTTPException(503, 'Discovered quotes are disabled.', headers=headers)
+    try:
+        selection = request.app.state.stock_search.resolve(selection_ref, symbol)
+        return await request.app.state.market_data.get_discovered_quote(selection)
+    except QuoteError as error:
+        raise HTTPException(error.status, error.detail, headers=headers) from None
 
 
 @app.get('/api/stocks/discovered/history', response_model=DiscoveredHistoryResult, responses={

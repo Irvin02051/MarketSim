@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import DiscoveredQuote from '../components/DiscoveredQuote'
 import DiscoveredHistory from '../components/DiscoveredHistory'
 import { Link } from 'react-router-dom'
 import { createSearchController, requestSearch, searchMessages } from '../lib/stockSearch'
@@ -20,7 +21,7 @@ export default function StockSearchPage() {
     <Link to="/dashboard">Demo dashboard</Link>
     <h1>Discover stocks</h1>
     <p>Search Alpha Vantage for provider-reported U.S. equities in USD. A match does not guarantee quotes, history, an active listing, or a particular exchange.</p>
-    <p>Existing stock pages, quotes, research and personal watchlists still support only AAPL, MSFT and NVDA. Selection here does not save a stock or fetch prices.</p>
+    <p>Legacy stock pages, research and personal watchlists still support only AAPL, MSFT and NVDA. Selection here does not save a stock or fetch prices.</p>
     {!enabled && <p role="status">Stock search is disabled in this configuration.</p>}
     <form onSubmit={event => { event.preventDefault(); if (enabled) void controller.current?.submit(query) }}>
       <label htmlFor="stock-query">Company name or ticker</label>
@@ -36,6 +37,8 @@ export default function StockSearchPage() {
         {state.selected && <p>Selected {state.selected.name} ({state.selected.symbol}) for review. Selection itself makes no additional request.</p>}
       </>}
     </div>
+      {enabled && import.meta.env.VITE_DISCOVERED_QUOTES_ENABLED === 'true' && state.status === 'loaded' && state.selected &&
+      <DiscoveredQuote key={`${state.result.selection_ref}:${state.selected.symbol}`} reference={state.result.selection_ref} symbol={state.selected.symbol} />}
       {enabled && import.meta.env.VITE_REAL_HISTORY_ENABLED === 'true' && state.status === 'loaded' && state.selected &&
       <DiscoveredHistory key={`${state.result.selection_ref}:${state.selected.symbol}`} reference={state.result.selection_ref} selected={state.selected} />}
     {state.status === 'loaded' && <>

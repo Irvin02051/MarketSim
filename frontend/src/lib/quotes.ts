@@ -2,13 +2,14 @@ import { identityUrl } from './identity.ts'
 import { symbols } from './watchlist.ts'
 import type { Symbol } from './watchlist.ts'
 
-export type Quote = {
-  symbol: Symbol; currency: 'USD'; price: number; change: number; change_percent: number;
+export type Quote<S extends string = Symbol> = {
+  symbol: S; currency: 'USD'; price: number; change: number; change_percent: number;
   high: number; low: number; volume: number; latest_trading_day: string; fetched_at: string;
   source: 'demo' | 'alpha_vantage'; data_kind: 'fictional' | 'end_of_day'; cache_hit: boolean
 }
-export type QuoteCode = 'configuration' | 'invalid' | 'malformed' | 'network' | 'timeout' | 'rate_limit' | 'unavailable'
+export type QuoteCode = 'expired' | 'configuration' | 'invalid' | 'malformed' | 'network' | 'timeout' | 'rate_limit' | 'unavailable'
 export const quoteMessages: Record<QuoteCode, string> = {
+  expired: 'Selection expired or unavailable. Search again explicitly and select the stock.',
   configuration: 'Quotes are unavailable with the current configuration.',
   invalid: 'A quote is not available for this symbol.',
   malformed: 'The quote response could not be verified. Please try again later.',
@@ -27,10 +28,20 @@ function validDay(value: unknown): value is string {
     && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value
 }
 export function parseQuote(value: unknown, symbol: Symbol): Quote {
+  if (!symbols.includes(symbol)) throw new QuoteError('invalid')
+  return parseQuoteFields(value, symbol) as Quote
+}
+export function parseDiscoveredQuote(value: unknown, symbol: string): Quote<string> {
+  if (!/^[A-Za-z0-9][A-Za-z0-9.\-^/]{0,31}$/.test(symbol)) throw new QuoteError('invalid')
+  const quote = parseQuoteFields(value, symbol)
+  if (quote.source !== 'alpha_vantage' || quote.data_kind !== 'end_of_day') throw new QuoteError('malformed')
+  return quote
+}
+function parseQuoteFields(value: unknown, symbol: string): Quote<string> {
   if (!value || typeof value !== 'object') throw new QuoteError('malformed')
   const q = value as Record<string, unknown>
   const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
-  if (q.symbol !== symbol || !symbols.includes(symbol) || q.currency !== 'USD'
+  if (q.symbol !== symbol || q.currency !== 'USD'
     || !finite(q.price) || !finite(q.change) || !finite(q.change_percent)
     || !finite(q.high) || !finite(q.low) || q.low <= 0 || q.low > q.price || q.price > q.high
     || !finite(q.volume) || !Number.isSafeInteger(q.volume) || q.volume < 0
@@ -53,8 +64,19 @@ export function signedQuoteNumber(value: number): string {
 }
 export async function requestQuote(base: unknown, symbol: Symbol, signal: AbortSignal, timeoutMs = 12000): Promise<Quote> {
   if (!symbols.includes(symbol)) throw new QuoteError('invalid')
+  return requestQuoteUrl(base, symbol, signal, timeoutMs) as Promise<Quote>
+}
+export function requestDiscoveredQuote(base: unknown, reference: string, symbol: string, signal: AbortSignal, timeoutMs = 12000): Promise<Quote<string>> {
+  if (!/^[a-f0-9]{32}$/.test(reference) || !/^[A-Za-z0-9][A-Za-z0-9.\-^/]{0,31}$/.test(symbol))
+    return Promise.reject(new QuoteError('invalid'))
+  return requestQuoteUrl(base, symbol, signal, timeoutMs, reference)
+}
+async function requestQuoteUrl(base: unknown, symbol: string, signal: AbortSignal, timeoutMs: number, reference?: string): Promise<Quote<string>> {
   let url: string
-  try { url = identityUrl(base).replace(/\/api\/me$/, `/api/stocks/${symbol}/quote`) }
+  try {
+    url = identityUrl(base).replace(/\/api\/me$/, reference ? '/api/stocks/discovered/quote' : `/api/stocks/${symbol}/quote`)
+    if (reference) url += '?' + new URLSearchParams({ selection_ref: reference, symbol })
+  }
   catch { throw new QuoteError('configuration') }
   const controller = new AbortController()
   let interrupt: (error: unknown) => void = () => {}
@@ -69,6 +91,7 @@ export async function requestQuote(base: unknown, symbol: Symbol, signal: AbortS
       credentials: 'omit', cache: 'no-store', redirect: 'error' })
     controller.signal.throwIfAborted()
     if (response.redirected || (response.status >= 300 && response.status < 400)) throw new QuoteError('network')
+    if (response.status === 409) throw new QuoteError('expired')
     if (response.status === 429) throw new QuoteError('rate_limit')
     if (response.status === 504) throw new QuoteError('timeout')
     if (response.status === 400 || response.status === 404) throw new QuoteError('invalid')
@@ -76,7 +99,7 @@ export async function requestQuote(base: unknown, symbol: Symbol, signal: AbortS
     let body: unknown
     try { body = await response.json() } catch { throw new QuoteError('malformed') }
     controller.signal.throwIfAborted()
-    return parseQuote(body, symbol)
+    return reference ? parseDiscoveredQuote(body, symbol) : parseQuote(body, symbol as Symbol)
   }
   try {
     if (signal.aborted) cancel()
@@ -87,9 +110,9 @@ export async function requestQuote(base: unknown, symbol: Symbol, signal: AbortS
     throw error instanceof QuoteError ? error : new QuoteError('network')
   } finally { clearTimeout(timer); signal.removeEventListener('abort', cancel) }
 }
-export type QuoteState = { status: 'loading' } | { status: 'loaded'; quote: Quote } | { status: 'error'; code: QuoteCode }
+export type QuoteState = { status: 'loading' } | { status: 'loaded'; quote: Quote<string> } | { status: 'error'; code: QuoteCode }
 /** Per-mounted-item gate. Refresh clears prior values; disposal ignores all late results. */
-export function createQuoteRequest(run: (signal: AbortSignal) => Promise<Quote>, publish: (state: QuoteState) => void) {
+export function createQuoteRequest(run: (signal: AbortSignal) => Promise<Quote<string>>, publish: (state: QuoteState) => void) {
   let pending: AbortController | null = null
   let disposed = false
   return {
