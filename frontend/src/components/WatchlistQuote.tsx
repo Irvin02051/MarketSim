@@ -3,7 +3,7 @@ import { createQuoteRequest, quoteMessages, requestQuote, signedQuoteNumber } fr
 import type { QuoteState } from '../lib/quotes'
 import type { Symbol } from '../lib/watchlist'
 
-export function QuoteView({ symbol, state, refresh }: { symbol: Symbol; state: QuoteState; refresh: () => void }) {
+export function QuoteView({ symbol, state, refresh }: { symbol: string; state: QuoteState; refresh: () => void }) {
   return <section className="watchlist-quote" aria-label={`${symbol} reported quote`}>
     <div role="status" aria-live="polite" aria-atomic="true">
       {state.status === 'loading' ? `Loading ${symbol} quote…` : state.status === 'loaded' ? `${symbol} quote loaded.` : ''}

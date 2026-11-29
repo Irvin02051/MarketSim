@@ -4,7 +4,7 @@ import asyncio
 import os
 import re
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from datetime import date, datetime, timezone
 from typing import Literal
 
@@ -45,9 +45,9 @@ class ProviderBudget:
         self.attempts.append(now)  # No await: failed calls also count.
 
 
-class Quote(BaseModel):
+class ProviderQuote(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False, frozen=True)
-    symbol: Literal['AAPL', 'MSFT', 'NVDA']
+    symbol: str = Field(pattern=r'^[A-Za-z0-9][A-Za-z0-9.\-^/]{0,31}$')
     currency: Literal['USD'] = 'USD'
     price: float = Field(gt=0)
     change: float
@@ -74,6 +74,15 @@ class Quote(BaseModel):
         if not self.low <= self.price <= self.high:
             raise ValueError('Invalid price range')
         return self
+
+
+class Quote(ProviderQuote):
+    symbol: Literal['AAPL', 'MSFT', 'NVDA']
+
+
+class DiscoveredQuote(ProviderQuote):
+    source: Literal['alpha_vantage']
+    data_kind: Literal['end_of_day']
 
 
 def normalize_symbol(symbol: str) -> str:
@@ -114,6 +123,10 @@ def notice_quota_rule(value: object) -> str | None:
 
 
 def parse_quote(payload: object, symbol: str, fetched_at: datetime) -> Quote:
+    return _parse_quote(payload, symbol, fetched_at, Quote)
+
+
+def _parse_quote(payload, symbol, fetched_at, result_type):
     if not isinstance(payload, dict):
         raise QuoteError(502, 'Provider returned invalid quote data.')
     for key in ('Note', 'Information', 'Error Message'):
@@ -141,7 +154,7 @@ def parse_quote(payload: object, symbol: str, fetched_at: datetime) -> Quote:
             if not isinstance(value, str):
                 raise TypeError('Expected provider numeric string')
             return float(value)
-        return Quote(
+        return result_type(
             symbol=symbol, price=number('05. price'), change=number('09. change'),
             change_percent=float(percent[:-1]), high=number('03. high'),
             low=number('04. low'), volume=int(volume), latest_trading_day=date.fromisoformat(day),
@@ -159,21 +172,38 @@ class MarketData:
         self.api_key = os.environ.get('ALPHA_VANTAGE_API_KEY', '') if api_key is None else api_key
         self.clock = clock
         self.utcnow = utcnow
-        self.cache: dict[str, tuple[float, Quote]] = {}
-        self.inflight: dict[str, asyncio.Task] = {}
+        self.cache = OrderedDict()
+        self.closed = False
+        self.inflight: dict[tuple[str, str], asyncio.Task] = {}
         self.budget = budget if budget is not None else ProviderBudget(clock)
         self.attempts = self.budget.attempts
 
     async def get_quote(self, symbol: str) -> Quote:
         symbol = normalize_symbol(symbol)
-        cached = self.cache.get(symbol)
+        result = await self._get(symbol, self.provider)
+        return Quote.model_validate(result.model_dump())
+
+    async def get_discovered_quote(self, selection):
+        if (selection.instrument_type, selection.region, selection.currency) != ('Equity', 'United States', 'USD'):
+            raise QuoteError(409, 'Selection is unavailable. Search again explicitly.')
+        result = await self._get(selection.symbol, 'alpha_vantage')
+        return DiscoveredQuote.model_validate(result.model_dump() | {'currency': selection.currency})
+
+    async def _get(self, symbol, provider):
+        if self.closed:
+            raise QuoteError(503, 'Quote service unavailable.')
+        key = (provider, symbol)
+        cached = self.cache.get(key)
         if cached and self.clock() < cached[0]:
+            self.cache.move_to_end(key)
             return cached[1].model_copy(update={'cache_hit': True})
-        task = self.inflight.get(symbol)
+        task = self.inflight.get(key)
         if task is None:
-            task = asyncio.create_task(self._fetch(symbol))
-            self.inflight[symbol] = task
-            task.add_done_callback(lambda done: self._completed(symbol, done))
+            if len(self.inflight) >= 3:
+                raise QuoteError(503, 'Quote service is busy.')
+            task = asyncio.create_task(self._fetch(symbol, provider))
+            self.inflight[key] = task
+            task.add_done_callback(lambda done: self._completed(key, done))
         # One disconnected caller must not cancel a shared provider request.
         return await asyncio.shield(task)
 
@@ -184,19 +214,23 @@ class MarketData:
             task.exception()  # Retrieve failures even if all callers disconnected.
 
     async def close(self):
+        self.closed = True
         tasks = list(self.inflight.values())
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        self.inflight.clear()
+        self.cache.clear()
 
-    async def _fetch(self, symbol: str) -> Quote:
-        self.cache.pop(symbol, None)
-        if self.provider == 'demo':
+    async def _fetch(self, symbol: str, provider: str):
+        key = (provider, symbol)
+        self.cache.pop(key, None)
+        if provider == 'demo':
             price, change, percent, high, low, volume = DEMO[symbol]
             quote = Quote(symbol=symbol, price=price, change=change, change_percent=percent,
                           high=high, low=low, volume=volume, latest_trading_day=date(2026, 1, 2),
                           source='demo', data_kind='fictional', fetched_at=self.utcnow())
-        elif self.provider == 'alpha_vantage':
+        elif provider == 'alpha_vantage':
             if not self.api_key.strip():
                 raise QuoteError(503, 'Alpha Vantage API key is not configured.')
             self.budget.reserve()
@@ -217,8 +251,10 @@ class MarketData:
                 payload = response.json()
             except (ValueError, UnicodeError):
                 raise QuoteError(502, 'Provider returned invalid JSON.') from None
-            quote = parse_quote(payload, symbol, self.utcnow())
+            quote = _parse_quote(payload, symbol, self.utcnow(), DiscoveredQuote)
         else:
             raise QuoteError(503, 'Market data provider must be demo or alpha_vantage.')
-        self.cache[symbol] = (self.clock() + TTL, quote)
+        self.cache[key] = (self.clock() + TTL, quote)
+        while len(self.cache) > 32:
+            self.cache.popitem(last=False)
         return quote
