@@ -1685,8 +1685,8 @@ The separate `DiscoveredHistoryResult` preserves raw/unadjusted provenance, exac
 symbol, USD currency, requested/available/returned ranges, timestamps, nullable
 volume, coverage and ordered OHLCV bars. A separate explicit metrics request can
 calculate raw descriptions for this same validated selection. `RealHistoryResult`, existing history/metrics endpoints, quotes,
-research tools, demo fixtures and watchlist database constraints remain three-symbol
-contracts. Selection does not prove an active listing, history availability,
+research tools and demo fixtures remain three-symbol contracts. Watchlist membership
+is separately broadened by the saved-ticker migration described below. Selection does not prove an active listing, history availability,
 exchange-calendar completeness, adjustment support or public-display rights.
 
 ### Later private-local check (not executed automatically)
@@ -1801,8 +1801,8 @@ late responses. Duplicate clicks are gated. Refresh clears old quote values and
 requires an explicit click. Cancellation cannot undo an upstream attempt already
 started. Price, signed daily change, percent change, source, trading date, currency,
 retrieval time and cache status are displayed without new signals. Retrieval time
-does not establish market freshness. Legacy stock pages, AI research, watchlists
-and database constraints retain their existing symbol restrictions.
+does not establish market freshness. Legacy stock pages and AI research retain their existing symbol restrictions.
+Watchlist membership semantics are described below.
 
 Offline tests use synthetic fixtures and mocked transports. They do not establish
 live compatibility, independent price accuracy or comprehensive browser coverage.
@@ -1828,3 +1828,104 @@ Later manual IBM check (not executed automatically):
 These manual checks verify the observed IBM flow only, not every symbol,
 independent provider accuracy, comprehensive browser behavior or public-display
 permission. Offline mocked tests remain separate from this manual verification.
+
+## Discovered ticker watchlist membership
+
+A watchlist row is a **user-saved exact ticker**, not a provider-approved instrument.
+Only user_id, symbol and created_at are stored. No company metadata, selection
+references, credentials or quotes are persisted. Syntactically valid unsupported
+tickers may intentionally be inserted directly by their owner through the Data API.
+That confers no provider eligibility. Owner RLS remains authoritative independently
+of FastAPI. No registry, privileged role, signing scheme or service-role key is used.
+
+The new migration `20261129000000_watchlist_symbol_syntax.sql` replaces only the
+three-symbol CHECK. Symbols contain 1–32 ASCII characters, start with a letter or
+digit, and otherwise allow letters, digits, dot, hyphen, caret and slash. Case and
+punctuation are preserved; exact strings define duplicates. Existing rows, composite
+primary key, timestamps, owner policies, SELECT/INSERT/DELETE grants, UPDATE/TRUNCATE
+denial and account-deletion cascade remain intact. Saved text is not automatically
+renamed or removed if a provider stops listing it or reuses its ticker.
+
+### HTTP and pagination contract
+
+- Existing `POST /api/watchlist` retains AAPL/MSFT/NVDA normalization.
+- `POST /api/watchlist/discovered` accepts only `selection_ref` and exact `symbol`.
+  Verified identity supplies ownership; a current cached discovery reference is
+  resolved before writing. No hidden search or automatic renewal. Success is 201;
+  duplicate saves and unavailable/expired references return distinct safe 409 messages.
+- `GET /api/watchlist` returns `{items, next_cursor}`, up to 100 rows per page.
+  A lookahead row determines continuation. Send `?cursor=<URL-encoded next_cursor>`
+  for the next page; null means no further rows. The cursor is an untrusted symbol
+  position, not authorization. Each page verifies the user and applies the owner filter
+  plus RLS. Database symbol ordering and the matching greater-than predicate define
+  page order; do not re-sort a page before deriving its cursor.
+- `DELETE /api/watchlist?symbol=<URL-encoded exact symbol>` safely supports slash
+  and other permitted punctuation. Missing membership is an idempotent 204.
+  The old three-symbol path-based delete remains available.
+- Malformed, unknown or repeated list/removal query fields return 422. Existing
+  safe authentication/permission/service errors, no-store, deadlines and no write
+  retries remain. A write timeout or connection failure can leave its outcome unknown.
+
+Pagination is not a transactional snapshot: concurrent saves/deletes may change
+later pages. Refresh starts again at page one; Load more appends. This bounds each
+response, not total account storage. No database-enforced per-user row quota is
+introduced. Do not silently truncate or treat a partial list as the whole watchlist.
+
+### UI and provider boundary
+
+Search selection alone never saves. The explicit Add to my watchlist button
+reacquires the SDK session; signed-out users get a login explanation, with no
+automatic continuation. Account/selection changes cancel waiting and suppress stale
+success. Duplicate clicks are gated. After an uncertain write, open/refresh the
+watchlist before attempting another change; browser cancellation cannot undo a
+write already received by the server.
+
+Only AAPL/MSFT/NVDA retain legacy quote panels and fictional stock-page links.
+Other rows show membership/removal controls and explain that fresh explicit
+discovery is required to inspect provider data. Loading those rows never searches,
+fetches a quote/history or enables research. Existing research-to-watchlist saves
+remain three-symbol actions. Provider route flags, allowlists, reference validation
+and budgets are unchanged.
+
+### Deployment prerequisites and manual checks
+
+No hosted verification or deployment has been performed for this milestone.
+Use a separately reviewed, coordinated rollout:
+
+1. Confirm the intended hosted project, migration history, and current table metadata.
+   The migration expects `watchlist_items_symbol_check` from the original migration;
+   stop on schema drift or an already-recorded version rather than repairing history
+   or reapplying SQL automatically. Review the pending migration list before approval.
+2. Plan a short watchlist maintenance window. The new frontend requires explicit
+   `next_cursor` metadata from the new backend. Old clients reject broader symbols
+   and larger lists, so do not expose new saves while old application versions remain
+   active. There is no dedicated rollout flag in this milestone. Direct authenticated
+   Data API inserts can use the broader grammar as soon as the migration commits;
+   an application-only maintenance window does not disable that access.
+3. After separate approval, apply only `20261129000000_watchlist_symbol_syntax.sql`
+   through the migration workflow, preserving migration history. Its transaction
+   replaces one CHECK and validates existing rows; ALTER TABLE requires a table lock
+   and validation can scan the table. Schedule accordingly. It performs no row updates
+   and leaves timestamps, keys, policies and grants unchanged.
+4. Deploy the updated backend, then frontend, before restoring watchlist use. Require
+   old tabs to reload. Verify migration history and table metadata, then perform the
+   separately authorized application checks below. Keep other provider features and
+   their permissions unchanged.
+
+Do not automatically roll back to the old constraint or old clients after broader
+symbols have been saved. The old CHECK would reject those rows; deleting or rewriting
+membership is not an acceptable automatic rollback. Prefer a reviewed forward fix
+or plan a data-preserving recovery separately. Pagination does not provide a stable
+snapshot across concurrent mutations, and the page limit is not a storage quota.
+
+After that separate deployment, manually sign in, search/select IBM and explicitly
+save it. Verify reload/sign-in persistence, duplicate feedback and removal. Check
+two-account separation, expired selection feedback, sign-out cleanup, uncertain
+write guidance and keyboard/mobile behavior. Confirm non-original saved tickers
+cause no provider requests on watchlist load. Exercise Load more and first-page
+Refresh with sufficient synthetic/local data; do not manufacture hosted accounts
+or data as part of this implementation.
+
+Application tests use mocked transports. PostgreSQL/pgTAP tests exercise actual
+local constraints and RLS, not JWT cryptography or hosted configuration. Frontend
+helper/controller/static tests are not comprehensive mounted-browser coverage.

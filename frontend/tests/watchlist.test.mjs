@@ -10,6 +10,7 @@ import * as watchlist from '../src/lib/watchlist.ts'
 const { requestWatchlist, parseItems, createWatchlist, initialState, WatchlistError } = watchlist
 const base = 'http://127.0.0.1:8000/prefix', user = '11111111-1111-4111-8111-111111111111'
 const row = (symbol = 'AAPL') => ({ symbol, created_at: '2026-10-23T12:00:00Z' })
+const page = (items = []) => ({ items, next_cursor: null })
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no }); return { promise, resolve, reject } }
 function sdk(id = user, token = 'SYNTHETIC_TOKEN') {
   const callbacks = new Set()
@@ -22,14 +23,14 @@ function sdk(id = user, token = 'SYNTHETIC_TOKEN') {
 const call = (auth, op = { method: 'GET' }, signal = new AbortController().signal, timeout = 1000) => requestWatchlist(base, auth, user, op, signal, timeout)
 
 test('list, empty, add and delete contracts send only per-request bearer credentials', async t => {
-  let result = Response.json({ items: [row()] }); const calls = [], auth = sdk()
+  let result = Response.json(page([row()])); const calls = [], auth = sdk()
   t.mock.method(globalThis, 'fetch', async (url, options) => { calls.push({ url, options }); return result })
-  assert.deepEqual(await call(auth), [row()])
-  result = Response.json({ items: [] }); assert.deepEqual(await call(auth), [])
-  result = Response.json(row(), { status: 201 }); assert.deepEqual(await call(auth, { method: 'POST', symbol: 'AAPL' }), [row()])
+  assert.deepEqual(await call(auth), page([row()]))
+  result = Response.json(page()); assert.deepEqual(await call(auth), page())
+  result = Response.json(row(), { status: 201 }); assert.deepEqual(await call(auth, { method: 'POST', symbol: 'AAPL' }), page([row()]))
   result = { status: 204, json: () => assert.fail('No DELETE JSON parsing') }
-  assert.deepEqual(await call(auth, { method: 'DELETE', symbol: 'AAPL' }), [])
-  assert.equal(calls[0].url, base + '/api/watchlist'); assert.equal(calls[3].url, base + '/api/watchlist/AAPL')
+  assert.deepEqual(await call(auth, { method: 'DELETE', symbol: 'AAPL' }), page())
+  assert.equal(calls[0].url, base + '/api/watchlist'); assert.equal(calls[3].url, base + '/api/watchlist?symbol=AAPL')
   assert.equal(calls[2].options.body, '{"symbol":"AAPL"}'); assert.equal(calls[3].options.body, undefined)
   for (const { url, options } of calls) {
     assert.equal(options.headers.Authorization, 'Bearer SYNTHETIC_TOKEN')
@@ -39,10 +40,10 @@ test('list, empty, add and delete contracts send only per-request bearer credent
   assert.equal(auth.callbacks.size, 0)
 })
 test('validation rejects duplicates, unsupported symbols, malformed timestamps and wrong write symbol', async t => {
-  for (const value of [null, [], {}, { items: [row(), row()] }, { items: [row('TSLA')] },
+  for (const value of [null, [], {}, { items: [row(), row()] }, { items: [row('BAD SPACE')] },
     ...['2026-02-30T12:00:00Z', '2026-01-01', '2026-01-01T12:00:00', 'PRIVATE', '2026-01-01T25:00:00Z']
       .map(created_at => ({ items: [{ ...row(), created_at }] }))]) assert.throws(() => parseItems(value), { code: 'malformed' })
-  assert.deepEqual(parseItems({ items: [row('NVDA'), row()] }).map(x => x.symbol), ['AAPL', 'NVDA'])
+  assert.deepEqual(parseItems({ items: [row('NVDA'), row()] }).map(x => x.symbol), ['NVDA', 'AAPL'])
   const mock = t.mock.method(globalThis, 'fetch', async () => Response.json(row('MSFT'), { status: 201 }))
   await assert.rejects(call(sdk(), { method: 'POST', symbol: 'AAPL' }), { code: 'malformed', uncertain: true })
   mock.mock.mockImplementation(async () => new Response('PRIVATE'))
@@ -94,7 +95,7 @@ test('cancellation stops pending work and cleans subscriptions', async t => {
 })
 test('concurrent users have isolated tokens', async t => {
   const seen = []
-  t.mock.method(globalThis, 'fetch', async (_url, options) => { seen.push(options.headers.Authorization); return Response.json({ items: [] }) })
+  t.mock.method(globalThis, 'fetch', async (_url, options) => { seen.push(options.headers.Authorization); return Response.json(page()) })
   await Promise.all(['FIRST', 'SECOND'].map(token => call(sdk(user, token))))
   assert.deepEqual(seen.sort(), ['Bearer FIRST', 'Bearer SECOND'])
 })
@@ -102,16 +103,16 @@ test('concurrent users have isolated tokens', async t => {
 test('controller gates duplicate clicks and refresh races, applies confirmed writes, handles duplicate add', async () => {
   let state, calls = 0; const pending = deferred()
   const control = createWatchlist(async op => {
-    calls++; if (op.method === 'GET') return []
+    calls++; if (op.method === 'GET') return page()
     if (calls === 2) return pending.promise
     if (op.method === 'POST') throw new WatchlistError('duplicate')
-    return []
+    return page()
   }, next => { state = next })
   await control.execute({ method: 'GET' })
   const first = control.execute({ method: 'POST', symbol: 'AAPL' })
   await control.execute({ method: 'POST', symbol: 'MSFT' }); await control.execute({ method: 'GET' })
   assert.equal(calls, 2); assert.deepEqual(state.items, [])
-  pending.resolve([row()]); await first; assert.deepEqual(state.items, [row()])
+  pending.resolve(page([row()])); await first; assert.deepEqual(state.items, [row()])
   await control.execute({ method: 'DELETE', symbol: 'AAPL' }); assert.deepEqual(state.items, [])
   await control.execute({ method: 'POST', symbol: 'AAPL' }); assert.equal(state.code, 'duplicate'); assert.equal(state.needsRefresh, true)
 })
@@ -119,7 +120,7 @@ test('uncertain writes block further mutations until a successful refresh', asyn
   let state, calls = 0, failRead = false
   const control = createWatchlist(async op => {
     calls++; if (op.method !== 'GET') throw new WatchlistError('timeout', true)
-    if (failRead) throw new WatchlistError('unavailable'); return []
+    if (failRead) throw new WatchlistError('unavailable'); return page()
   }, next => { state = next })
   await control.execute({ method: 'GET' }); await control.execute({ method: 'POST', symbol: 'AAPL' })
   assert.match(state.notice, /may have completed/)
@@ -130,14 +131,14 @@ test('uncertain writes block further mutations until a successful refresh', asyn
 test('disposal clears private rows and ignores stale success/failure; fresh controller can reload', async () => {
   for (const fail of [false, true]) {
     const pending = deferred(); let state, signal
-    const control = createWatchlist(async (op, s) => { signal = s; return op.method === 'GET' ? [row()] : pending.promise }, next => { state = next })
+    const control = createWatchlist(async (op, s) => { signal = s; return op.method === 'GET' ? page([row()]) : pending.promise }, next => { state = next })
     await control.execute({ method: 'GET' })
     const write = control.execute({ method: 'POST', symbol: 'MSFT' })
     control.dispose(); assert.equal(signal.aborted, true); assert.deepEqual(state, initialState)
-    if (fail) pending.reject(new Error('PRIVATE')); else pending.resolve([row('MSFT')])
+    if (fail) pending.reject(new Error('PRIVATE')); else pending.resolve(page([row('MSFT')]))
     await write; assert.deepEqual(state, initialState)
     await control.execute({ method: 'GET' }); assert.deepEqual(state, initialState)
-    const fresh = createWatchlist(async () => [], next => { state = next }); await fresh.execute({ method: 'GET' }); assert.deepEqual(state.items, [])
+    const fresh = createWatchlist(async () => page(), next => { state = next }); await fresh.execute({ method: 'GET' }); assert.deepEqual(state.items, [])
   }
 })
 // Actual static component HTML and redirect intent, not mounted React DOM tests.
@@ -186,6 +187,11 @@ test('static page has labeled controls, empty/loading/error states, dates, and f
   assert.match(render({ ...initialState, code: 'authentication' }), /Log in again/)
   assert.match(render({ ...initialState, code: 'unavailable' }), /role="alert"/)
   assert.match(render({ ...initialState, loaded: true, needsRefresh: true }), /disabled/)
+  const discovered = render({ ...initialState, loaded: true, items: [row('NEW/A')], nextCursor: 'NEW/A' })
+  assert.match(discovered, /Remove NEW\/A/)
+  assert.match(discovered, /Search again explicitly/)
+  assert.doesNotMatch(discovered, /quote unavailable|href="\/stocks\//)
+  assert.match(discovered, /Load more saved tickers/)
   const page = renderToStaticMarkup(createElement(loaded.exports.default))
   assert.match(page, /fictional historical charts/); assert.match(page, /not holdings/)
   assert.equal(renderToStaticMarkup(createElement(component('../src/pages/WatchlistPage.tsx', { status: 'signed_out' }).exports.default)), '')

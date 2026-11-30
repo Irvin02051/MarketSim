@@ -4,13 +4,13 @@ import WatchlistQuote from '../components/WatchlistQuote'
 import { useAuth } from '../auth/authContext'
 import { getBrowserAuthClient } from '../lib/auth'
 import { createWatchlist, initialState, messages, requestWatchlist, symbols } from '../lib/watchlist'
-import type { Symbol, WatchlistState } from '../lib/watchlist'
+import type { Operation, Symbol, WatchlistState } from '../lib/watchlist'
 import '../styles/DashboardPage.css'
 import '../styles/WatchlistPage.css'
 
 export function WatchlistView({ state, selected, select, execute }: {
   state: WatchlistState; selected: Symbol; select: (symbol: Symbol) => void;
-  execute: (op: { method: 'GET' } | { method: 'POST' | 'DELETE'; symbol: Symbol }) => void
+  execute: (op: Operation) => void
 }) {
   const locked = !!state.busy || !state.loaded || state.needsRefresh
   return <section className="personal-watchlist" aria-label="Saved symbols">
@@ -34,13 +34,15 @@ export function WatchlistView({ state, selected, select, execute }: {
     {state.loaded && state.items.length === 0 && <p>No symbols saved yet. Choose a symbol and add it to your watchlist.</p>}
     {state.loaded && state.items.length > 0 && <ul aria-label="My saved symbols">
       {state.items.map(row => <li key={row.symbol}>
-        <div><Link to={`/stocks/${row.symbol}`}>{row.symbol}</Link>
+        <div>{symbols.some(s => s === row.symbol) ? <Link to={`/stocks/${row.symbol}`}>{row.symbol}</Link> : <strong>{row.symbol}</strong>}
           <p>Saved <time dateTime={row.created_at}>{new Date(row.created_at).toISOString().slice(0, 10)} (UTC)</time></p></div>
         <button type="button" disabled={locked} aria-label={`Remove ${row.symbol} from my watchlist`}
           onClick={() => execute({ method: 'DELETE', symbol: row.symbol })}>Remove</button>
-        <WatchlistQuote symbol={row.symbol} />
+        {symbols.some(s => s === row.symbol) ? <WatchlistQuote symbol={row.symbol as Symbol} />
+          : <p>User-saved ticker, not a verified instrument. Search again explicitly to inspect current provider data.</p>}
       </li>)}
     </ul>}
+    {state.nextCursor && <button disabled={!!state.busy || state.needsRefresh} onClick={() => execute({ method: 'GET', cursor: state.nextCursor! })}>Load more saved tickers</button>}
   </section>
 }
 

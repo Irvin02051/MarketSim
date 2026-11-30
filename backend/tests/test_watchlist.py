@@ -74,8 +74,8 @@ class WatchlistApiTests(unittest.TestCase):
         return response
 
     def test_empty_and_sorted_list_and_schema(self):
-        self.assertEqual(self.call().json(), {'items': []})
-        self.upstream_body = [row('NVDA'), row('AAPL')]
+        self.assertEqual(self.call().json(), {'items': [], 'next_cursor': None})
+        self.upstream_body = [row('AAPL'), row('NVDA')]
         response = self.call()
         self.assertEqual(response.status_code, 200)
         self.assertEqual([item['symbol'] for item in response.json()['items']], ['AAPL', 'NVDA'])
@@ -156,7 +156,7 @@ class WatchlistApiTests(unittest.TestCase):
                     self.assertEqual(response.headers['www-authenticate'], 'Bearer')
 
     def test_malformed_rows_rejected(self):
-        for body in [None, {}, [None], [row(owner=OTHER)], [row('aapl')], [row('TSLA')],
+        for body in [None, {}, [None], [row(owner=OTHER)], [row('BAD SPACE')], [row('bad,filter')],
                      [row(), row()], [{**row(), 'created_at': None}],
                      [{**row(), 'created_at': '2026-10-22'}], [{**row(), 'user_id': 123}],
                      [{**row(), 'created_at': 'invalid'}], [row()] * 4]:

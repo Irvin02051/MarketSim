@@ -1,8 +1,9 @@
 """User-scoped Data API access; database RLS remains authoritative."""
 import asyncio
 import os
+import re
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID
 
 import httpx
@@ -10,17 +11,24 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.auth import VerifiedContext, auth_error, project_configuration, require_context
 from app.market_data import QuoteError, normalize_symbol
 
 WATCHLIST_DEADLINE = 10.0
+PAGE_SIZE = 100
+
+
+def saved_symbol(value: str) -> str:
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.\-^/]{0,31}', value):
+        raise ValueError('Invalid saved symbol')
+    return value
 
 
 def failure(status: int) -> HTTPException:
     messages = {403: 'Watchlist access denied.', 409: 'Symbol is already saved.',
-                422: 'Supply only a supported symbol: AAPL, MSFT, or NVDA.',
+                422: 'Invalid watchlist input.',
                 503: 'Watchlist service is unavailable. A write may have completed; refresh before retrying.'}
     return HTTPException(status, messages[status], headers={'Cache-Control': 'no-store'})
 
@@ -61,12 +69,13 @@ class WatchlistInput(BaseModel):
 
 
 class WatchlistItem(BaseModel):
-    symbol: Literal['AAPL', 'MSFT', 'NVDA']
+    symbol: str = Field(min_length=1, max_length=32, pattern=r'^[A-Za-z0-9][A-Za-z0-9.\-^/]{0,31}$')
     created_at: datetime
 
 
 class WatchlistResult(BaseModel):
     items: list[WatchlistItem]
+    next_cursor: str | None = None
 
 
 class WatchlistService:
@@ -80,7 +89,7 @@ class WatchlistService:
     def configured(cls, client: httpx.AsyncClient) -> 'WatchlistService':
         return cls(client, os.getenv('SUPABASE_URL', ''), os.getenv('SUPABASE_PUBLISHABLE_KEY', ''))
 
-    async def execute(self, method: str, context: VerifiedContext, symbol: str | None = None) -> list[WatchlistItem]:
+    async def execute(self, method: str, context: VerifiedContext, symbol: str | None = None, *, cursor: str | None = None) -> list[WatchlistItem]:
         if not self.endpoint:
             raise failure(503)
         params = {'select': 'user_id,symbol,created_at'}
@@ -88,6 +97,9 @@ class WatchlistService:
             params['user_id'] = f'eq.{context.user_id}'
         if method == 'GET':
             params['order'] = 'symbol.asc'
+            params['limit'] = str(PAGE_SIZE + 1)
+            if cursor is not None:
+                params['symbol'] = f'gt.{saved_symbol(cursor)}'
         if method == 'DELETE':
             params['symbol'] = f'eq.{symbol}'
         # Representations allow ownership validation for writes too. Never upsert.
@@ -115,7 +127,7 @@ class WatchlistService:
                 if code in ('PGRST301', 'PGRST302', 'PGRST303'):
                     raise auth_error(401)
             raise failure(503)
-        if not isinstance(body, list) or len(body) > 3 or (method == 'POST' and len(body) != 1):
+        if not isinstance(body, list) or len(body) > PAGE_SIZE + 1 or (method == 'POST' and len(body) != 1):
             raise failure(503)
         if method == 'DELETE' and len(body) > 1:
             raise failure(503)
@@ -128,7 +140,7 @@ class WatchlistService:
                 if UUID(row['user_id']) != context.user_id:
                     raise ValueError
                 value, timestamp = row.get('symbol'), row.get('created_at')
-                if not isinstance(value, str) or value != normalize_symbol(value) or value in seen:
+                if not isinstance(value, str) or value != saved_symbol(value) or value in seen:
                     raise ValueError
                 if symbol is not None and value != symbol:
                     raise ValueError
@@ -141,7 +153,7 @@ class WatchlistService:
                 seen.add(value)
             except (TypeError, ValueError, QuoteError):
                 raise failure(503) from None
-        return sorted(items, key=lambda item: item.symbol)
+        return items
 
 
 router = APIRouter(route_class=WatchlistRoute, responses={
@@ -152,14 +164,49 @@ Context = Annotated[VerifiedContext, Depends(require_context)]
 
 
 @router.get('/api/watchlist', response_model=WatchlistResult)
-async def list_watchlist(request: Request, context: Context) -> WatchlistResult:
-    return WatchlistResult(items=await request.app.state.watchlist.execute('GET', context))
+async def list_watchlist(request: Request, context: Context, cursor: str | None = None) -> WatchlistResult:
+    if set(request.query_params) - {'cursor'} or len(request.query_params.getlist('cursor')) > 1:
+        raise failure(422)
+    try:
+        if cursor is not None:
+            saved_symbol(cursor)
+    except ValueError:
+        raise failure(422) from None
+    rows = await request.app.state.watchlist.execute('GET', context, cursor=cursor)
+    return WatchlistResult(items=rows[:PAGE_SIZE], next_cursor=rows[PAGE_SIZE-1].symbol if len(rows) > PAGE_SIZE else None)
 
 
 @router.post('/api/watchlist', response_model=WatchlistItem, status_code=201,
              responses={409: {'description': 'Symbol already saved'}})
 async def add_watchlist(body: WatchlistInput, request: Request, context: Context) -> WatchlistItem:
     return (await request.app.state.watchlist.execute('POST', context, body.symbol))[0]
+
+
+class DiscoveredSave(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    selection_ref: str
+    symbol: str
+
+
+@router.post('/api/watchlist/discovered', response_model=WatchlistItem, status_code=201)
+async def save_discovered(body: DiscoveredSave, request: Request, context: Context):
+    try:
+        selected = request.app.state.stock_search.resolve(body.selection_ref, body.symbol)
+    except QuoteError as error:
+        raise HTTPException(error.status, error.detail, headers={'Cache-Control': 'no-store'}) from None
+    return (await request.app.state.watchlist.execute('POST', context, selected.symbol))[0]
+
+
+@router.delete('/api/watchlist', status_code=204)
+async def remove_saved(request: Request, context: Context, symbol: str = ''):
+    if set(request.query_params) != {'symbol'} or len(request.query_params.getlist('symbol')) != 1:
+        raise failure(422)
+    try:
+        saved_symbol(symbol)
+    except ValueError:
+        raise failure(422) from None
+    await request.app.state.watchlist.execute('DELETE', context, symbol)
+    return Response(status_code=204)
 
 
 @router.delete('/api/watchlist/{symbol}', status_code=204)

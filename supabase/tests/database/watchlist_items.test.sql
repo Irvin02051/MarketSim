@@ -42,14 +42,30 @@ select throws_ok($$insert into public.watchlist_items(user_id,symbol)
     values ('11111111-1111-4111-8111-111111111111','AAPL')$$,
     '23505', null, 'Duplicate owner/symbol rejected by unique constraint');
 select throws_ok($$insert into public.watchlist_items(user_id,symbol)
-    values ('11111111-1111-4111-8111-111111111111','TSLA')$$,
-    '23514', null, 'Unsupported symbol check constraint');
+    values ('11111111-1111-4111-8111-111111111111','BAD SPACE')$$,
+    '23514', null, 'Whitespace symbol check constraint');
 select throws_ok($$insert into public.watchlist_items(user_id,symbol)
-    values ('11111111-1111-4111-8111-111111111111','aapl')$$,
-    '23514', null, 'Lowercase symbol check constraint');
+    values ('11111111-1111-4111-8111-111111111111','bad,filter')$$,
+    '23514', null, 'Disallowed punctuation check constraint');
 select throws_ok($$insert into public.watchlist_items(user_id,symbol)
     values ('11111111-1111-4111-8111-111111111111',null)$$,
     '23502', null, 'Null symbol not-null constraint');
+-- Membership is user-owned text, not provider approval. Exact case/punctuation survive.
+select lives_ok($$insert into public.watchlist_items(user_id,symbol)
+    select auth.uid(), s from unnest(array['UNSUPPORTED','BRK.B','NEW/A','new-a','A^B']) s$$,
+    'Syntactically valid unsupported tickers allowed');
+select is((select count(*) from public.watchlist_items where symbol in ('UNSUPPORTED','BRK.B','NEW/A','new-a','A^B')),
+    5::bigint, 'Exact saved text preserved');
+select lives_ok($$delete from public.watchlist_items where symbol in ('UNSUPPORTED','BRK.B','NEW/A','new-a','A^B')$$,
+    'Owner removes punctuation safely without provider eligibility');
+select throws_ok($$insert into public.watchlist_items(user_id,symbol) values (auth.uid(),'')$$,
+    '23514', null, 'Empty rejected');
+select throws_ok($$insert into public.watchlist_items(user_id,symbol) values (auth.uid(),repeat('A',33))$$,
+    '23514', null, 'Overlong rejected');
+select throws_ok($$insert into public.watchlist_items(user_id,symbol) values (auth.uid(),E'A\n')$$,
+    '23514', null, 'Control character rejected');
+select throws_ok($$insert into public.watchlist_items(user_id,symbol) values (auth.uid(),'ÄBC')$$,
+    '23514', null, 'Non-ASCII rejected');
 select throws_ok($$update public.watchlist_items set symbol='NVDA'$$,
     '42501', null, 'UPDATE privilege denied');
 select throws_ok($$truncate public.watchlist_items$$,
