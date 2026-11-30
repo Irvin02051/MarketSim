@@ -69,6 +69,7 @@ test('static page disables search and escapes provider text (not mounted-browser
     const exports = {}
     runInNewContext(code, { exports, __env: { VITE_STOCK_SEARCH_ENABLED: enabled }, require: name => {
       if (name.endsWith('.css')) return {}
+      if (name === '../components/DiscoveredWatchlistSave') return { __esModule: true, default: () => null }
       if (name === '../components/DiscoveredQuote') return { default: () => null }
       if (name === '../components/DiscoveredHistory') return { default: () => null }
       if (name === 'react') return { ...require('react'), useEffect: () => {}, useRef: () => ({ current: null }), useState: initial => [typeof initial === 'string' ? '' : state, () => {}] }

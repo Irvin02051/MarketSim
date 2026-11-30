@@ -40,7 +40,7 @@ export default function DiscoveredHistory({ reference, selected }: { reference: 
       <HistoryChart result={state.result} />
       <DiscoveredHistoryMetrics key={generation} reference={reference} history={state.result} base={import.meta.env.VITE_API_BASE_URL} />
       <ul>{state.result.limitations.map(text => <li key={text}>{text}</li>)}</ul>
-      <p>This discovery flow offers no research or watchlist support for new symbols.</p>
+      <p>Historical data does not expand AI research support. Saving a ticker separately does not establish provider eligibility.</p>
     </>}
   </section>
 }
