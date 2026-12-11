@@ -167,8 +167,10 @@ and budgets are unchanged.
 
 ### Deployment prerequisites and manual checks
 
-No hosted verification or deployment has been performed for this milestone.
-Use a separately reviewed, coordinated rollout:
+The user reported completed hosted migration and verification on December 11, 2026
+for personal project `qptlizibcvoswotrdhrh` (details below). Do not reapply the
+recorded migration. The rollout requirements below remain reference guidance for
+an environment where this migration has not yet been applied:
 
 1. Confirm the intended hosted project, migration history, and current table metadata.
    The migration expects `watchlist_items_symbol_check` from the original migration;
@@ -196,13 +198,25 @@ membership is not an acceptable automatic rollback. Prefer a reviewed forward fi
 or plan a data-preserving recovery separately. Pagination does not provide a stable
 snapshot across concurrent mutations, and the page limit is not a storage quota.
 
-After that separate deployment, manually sign in, search/select IBM and explicitly
-save it. Verify reload/sign-in persistence, duplicate feedback and removal. Check
-two-account separation, expired selection feedback, sign-out cleanup, uncertain
-write guidance and keyboard/mobile behavior. Confirm non-original saved tickers
-cause no provider requests on watchlist load. Exercise Load more and first-page
-Refresh with sufficient synthetic/local data; do not manufacture hosted accounts
-or data as part of this implementation.
+User-observed verification on December 11, 2026:
+
+- Both `20261022000000` and `20261129000000` appeared in local and remote
+  migration history; the dry run reported no pending migrations.
+- Catalog inspection confirmed the validated symbol-syntax constraint, with
+  existing columns, primary key, foreign key/account-deletion cascade, RLS policies
+  and grants unchanged.
+- IBM saved successfully and survived a browser reload. After removal, it remained
+  absent following another reload.
+- IBM displayed membership/removal controls without a quote panel.
+
+These are user-reported checks of the observed IBM flow, not independently rerun
+verification or comprehensive browser testing. Two-account isolation remains
+pending manual verification. Other pending manual checks include duplicate and
+expired-selection feedback, sign-out cleanup, sign-in persistence, uncertain-write
+guidance, keyboard/mobile behavior and pagination. The absence of a quote panel
+alone does not establish that no network requests occurred; network verification
+also remains pending. Use sufficient synthetic/local data for Load more and
+first-page Refresh checks; do not manufacture hosted accounts or data automatically.
 
 Application tests use mocked transports. PostgreSQL/pgTAP tests exercise actual
 local constraints and RLS, not JWT cryptography or hosted configuration. Frontend
