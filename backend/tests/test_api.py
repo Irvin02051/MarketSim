@@ -1031,3 +1031,104 @@ class RealResearchApiTests(unittest.TestCase):
                             self.assertFalse(app.state.research.active.locked())
             client.portal.call(exercise)
             client.portal.call(model.http_client.aclose)
+
+
+class DiscoveredResearchEndpointTests(unittest.TestCase):
+    def test_reference_validation_optins_and_response_contract(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from test_discovered_research import BODY, plan, selected
+
+        from app.discovered_research import DiscoveredPlan
+        from app.stock_search import SearchResult
+
+        with patch.dict('os.environ', {'MARKET_DATA_PROVIDER':'demo','RESEARCH_ENABLED':'false',
+                                      'REAL_RESEARCH_ENABLED':'false','REAL_HISTORY_ENABLED':'false'}, clear=True), TestClient(app) as client:
+            route = '/api/research/real/discovered'
+            self.assertEqual(client.post(route,json=BODY).status_code,503)
+            workflow = app.state.real_research
+            workflow.enabled = True
+            model = SimpleNamespace(http_client=SimpleNamespace(is_closed=False),
+                                    plan_discovered_research=AsyncMock(return_value=DiscoveredPlan(**plan())))
+            workflow.model = model
+            self.assertEqual(client.post(route,json=BODY).status_code,503)
+            app.state.real_history_enabled = True
+            history = app.state.historical_data
+            history.mode, history.api_key = 'alpha_vantage','synthetic'
+            search = app.state.stock_search
+            search.enabled, search.api_key = True,'synthetic'
+            # A real resolver, with synthetic cached discovery evidence. No network.
+            from datetime import datetime, timezone
+            result = SearchResult(query='Synthetic', selection_ref=BODY['selection_ref'], matches=(selected(),),
+                                  fetched_at=datetime.now(timezone.utc))
+            search.cache['synthetic'] = (search.clock()+900,result)
+            for body in [BODY | {'selection_ref':'b'*32}, BODY | {'symbol':'OTHER'}]:
+                self.assertEqual(client.post(route,json=body).status_code,409)
+            for body in [BODY | {'extra':'SECRET'}, BODY | {'question':'No dates'}, BODY | {'symbol':' New/A'}]:
+                response=client.post(route,json=body)
+                self.assertEqual(response.status_code,422)
+                self.assertNotIn('SECRET',response.text)
+            model.plan_discovered_research.assert_not_called()
+            active=app.state.research.active
+            self.assertTrue(active.acquire(blocking=False))
+            try:
+                self.assertEqual(client.post(route,json=BODY).status_code,429)
+            finally:
+                active.release()
+            from app.real_history import HistoryError
+            async def accepted_plan(*args, **kwargs):
+                # Expiry after acceptance cannot invalidate the request-local selection.
+                search.cache.clear()
+                return DiscoveredPlan(**plan())
+            model.plan_discovered_research.side_effect = accepted_plan
+            with patch.object(history,'get_discovered_history',new=AsyncMock(side_effect=HistoryError(429,'SECRET'))) as retrieval:
+                response=client.post(route,json=BODY)
+                retrieval.assert_awaited_once()
+                self.assertEqual(retrieval.call_args.args[0].symbol, BODY['symbol'])
+            self.assertEqual(response.status_code,200)
+            self.assertEqual(response.json()['errors'][0]['status'],429)
+            self.assertNotIn('SECRET',response.text)
+            self.assertEqual(response.headers['cache-control'],'no-store')
+            self.assertTrue(active.acquire(blocking=False)); active.release()
+            self.assertIn(route,client.get('/openapi.json').json()['paths'])
+            search.cache['synthetic']=(search.clock()-1,result)
+            model.plan_discovered_research.reset_mock()
+            self.assertEqual(client.post(route,json=BODY).status_code,409)
+            model.plan_discovered_research.assert_not_called()
+
+    def test_slot_released_on_timeout_failure_and_cancellation(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from fastapi import HTTPException
+        from test_discovered_research import BODY, selected
+
+        from app.discovered_research import (
+            DiscoveredResearchInput,
+            DiscoveredResearchResult,
+        )
+        from app.main import discovered_research
+
+        async def exercise():
+            with patch.dict('os.environ', {'MARKET_DATA_PROVIDER':'demo','RESEARCH_ENABLED':'false',
+                                          'REAL_RESEARCH_ENABLED':'false'}, clear=True), TestClient(app):
+                workflow=app.state.real_research
+                workflow.enabled=True
+                workflow.model=SimpleNamespace(http_client=SimpleNamespace(is_closed=False))
+                workflow.service.mode='alpha_vantage'; workflow.service.api_key='synthetic'
+                app.state.real_history_enabled=True
+                request=SimpleNamespace(app=app)
+                for error in [RuntimeError('SECRET'),asyncio.CancelledError()]:
+                    with patch.object(app.state.stock_search,'resolve',return_value=selected()), patch('app.main.DiscoveredResearch.run',new=AsyncMock(side_effect=error)):
+                        try:
+                            await discovered_research(DiscoveredResearchInput(**BODY),request)
+                        except (RuntimeError, asyncio.CancelledError, HTTPException):
+                            pass
+                    self.assertTrue(app.state.research.active.acquire(blocking=False)); app.state.research.active.release()
+                with patch.object(app.state.stock_search,'resolve',return_value=selected()), patch('app.main.DiscoveredResearch.run',new=AsyncMock(return_value=DiscoveredResearchResult(symbol='New/A',code='research_timeout',message='Safe timeout'))):
+                    response=await discovered_research(DiscoveredResearchInput(**BODY),request)
+                    self.assertEqual(response.status_code,200)
+                self.assertTrue(app.state.research.active.acquire(blocking=False)); app.state.research.active.release()
+        asyncio.run(exercise())

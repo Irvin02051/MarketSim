@@ -131,7 +131,7 @@ class RealHistoryResult(ProviderHistoryResult):
 class DiscoveredHistoryResult(ProviderHistoryResult):
     limitations: tuple[str, ...] = (
         LIMITATIONS[0],
-        'Discovered history and raw metrics do not enable research or watchlists for new symbols; quotes require a separate opt-in request.',
+        'Discovered history does not enable legacy research for new symbols; selected-stock planning research and quotes require separate explicit requests. Watchlist membership does not establish provider eligibility.',
         *LIMITATIONS[2:],
     )
 
