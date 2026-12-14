@@ -1313,3 +1313,66 @@ first-page Refresh checks; do not manufacture hosted accounts or data automatica
 Application tests use mocked transports. PostgreSQL/pgTAP tests exercise actual
 local constraints and RLS, not JWT cryptography or hosted configuration. Frontend
 helper/controller/static tests are not comprehensive mounted-browser coverage.
+
+### Research one explicitly selected discovery result
+
+Discovery now embeds a separate research panel when all three public opt-ins are
+literal `true`: `VITE_STOCK_SEARCH_ENABLED`, `VITE_REAL_HISTORY_ENABLED`, and
+`VITE_REAL_RESEARCH_ENABLED`. Backend counterparts and backend-only provider/model
+keys are also required (see backend README). No new key or authentication scheme is
+introduced. Existing three-stock research remains separate.
+
+Select a stock, then explicitly submit an instruction with exactly two ISO dates
+(start/end, at most 90 inclusive days). Request one or two descriptive raw metrics;
+comparisons and substituted stocks are not supported. Selection alone makes no
+research request. The response parser binds exact symbol, dates, provenance,
+metric availability and evidence references without weakening legacy parsers.
+The panel shows backend findings, source/calculation/workflow limitations, actual
+windows, exact string values and unavailable reasons. It does not automatically save
+the stock. Raw price change is not total return; corporate actions are unchecked,
+and raw-return variability is not a reliable investment-risk measure.
+
+Submission is duplicate-protected. Query edits, new searches, selection changes and
+unmount dispose the previous controller, abort waiting and suppress late results.
+The complete browser wait is bounded to 35 seconds. Cancellation cannot guarantee
+already-started server/provider work stopped. Errors leave other discovery controls
+usable; retries and reference renewal are explicit only. Flags are not authentication.
+
+Manual verification procedure (one successful request is recorded below; broader checks remain pending):
+1. Configure the backend as documented; keep legacy quotes in demo mode and legacy
+   research disabled. Enable the three frontend flags above privately and use the
+   existing local backend URL configuration. From `frontend`, run
+   `npm run dev -- --host 127.0.0.1 --port 5173 --strictPort`.
+2. Search explicitly for IBM and select an eligible match (one provider search).
+   Submit “Report raw price change and SMA20 from 2026-12-01 to 2026-12-10.”
+   Adjust these dates explicitly as the compact snapshot moves. This makes one
+   Gemini planning call and at most one history retrieval, not a free/offline action.
+3. Inspect identity, ranges, provenance, counts, unavailable SMA20 when short,
+   evidence links and expanded limitations. Repeat explicitly to inspect snapshot
+   reuse and unchanged fetch time, without interpreting it as price freshness.
+4. Try an instruction targeting a different stock; expect clarification/rejection,
+   not silent substitution. This detection is model-dependent. Test stale selection,
+   selection/search changes while waiting, keyboard navigation and narrow layout.
+5. Confirm quotes/history/watchlist saving remain independently usable after a
+   research error. Do not infer provider accuracy or public-display permission.
+
+Tests cover helper/controller behavior, mocked HTTP and static accessible markup;
+they are not mounted-browser interaction coverage. No live compatibility or complete
+accessibility/cancellation coverage is claimed by those tests.
+
+#### User-reported live verification — December 12, 2026
+
+Instruction: “Report raw closing-price change and SMA20 for IBM from 2026-11-02
+to 2026-11-30.” The user reported `status: answered`, one model call and one
+history retrieval. IBM raw closing-price change was `-2.879094` percent and raw
+SMA20 was `241.775000` USD. Both findings covered November 2–30, 2026, with
+20 observations and linked to evidence `drh1`.
+
+This records one successful live request, not general model reliability,
+independent provider accuracy, public-display permission or comprehensive browser
+behavior. It does not establish the cause of earlier failures or prove which
+change caused success. Captured mocked-request tests separately check that provider
+evidence is excluded from Gemini requests; the live UI observations alone do not
+establish that isolation. Corporate actions remain unchecked, raw price change is
+not total return, and broader accessibility, cancellation and failure-case browser
+checks remain pending.

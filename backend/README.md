@@ -1943,3 +1943,128 @@ first-page Refresh checks; do not manufacture hosted accounts or data automatica
 Application tests use mocked transports. PostgreSQL/pgTAP tests exercise actual
 local constraints and RLS, not JWT cryptography or hosted configuration. Frontend
 helper/controller/static tests are not comprehensive mounted-browser coverage.
+
+### Single selected-stock planning research
+
+`POST /api/research/real/discovered` accepts exactly `selection_ref`, `symbol`,
+and `question`. Use a current reference and exact symbol from discovery; for
+example, an instruction is “Report raw price change and SMA20 from 2026-12-01
+to 2026-12-10.” Exactly two explicit ISO dates, in order, spanning at most
+90 inclusive calendar days are required. Only one stock and one or two
+report-only metric intents are supported. Comparisons are rejected. Natural-language
+target mismatch/ambiguity detection remains model-dependent; explicit plan symbol
+and date binding is enforced by backend validation.
+
+Requires existing `STOCK_SEARCH_ENABLED=true`, `REAL_HISTORY_ENABLED=true`,
+`REAL_RESEARCH_ENABLED=true`, and backend-only Alpha Vantage/Gemini configuration.
+All remain opt-in; flags are not authentication or public-display permission.
+The resolver validates eligibility before taking the shared research slot or
+calling external services. Accepted selection metadata is copied into request-local
+state: subsequent reference expiry/eviction does not invalidate that bounded request.
+Invalid/expired references require an explicit new search, never automatic renewal.
+
+One structured Gemini call receives only the exact selected symbol and instruction
+(no discovery reference, account metadata, retrieved prices, bars or calculated
+values). Its validated plan precedes at most one history retrieval. Backend code
+calculates and renders findings with `drh1` evidence references, exact Decimal
+strings, actual windows, counts and unavailable reasons. No provider results are
+returned to Gemini. The existing snapshot cache, coalescing, HTTPX lifecycle and
+shared quote/history/search attempt budget are reused. Model timeout is at most
+20 seconds and the workflow deadline is 30 seconds; there are no retries.
+Cancellation releases the shared research slot, but cancelling a waiter cannot
+undo an already-started request or necessarily cancel a coalesced provider fetch.
+
+Responses use `Cache-Control: no-store`: 422 for invalid input, 409 for an
+unavailable reference, 503 for disabled/unavailable configuration, 429 when the
+shared research slot is occupied, and safe 500 for unexpected execution defects.
+HTTP 200 carries typed answered/partial/unavailable/clarification/unsupported
+outcomes, counters, plan, evidence, findings, omitted reasons and limitations.
+Provider failures are safe per-symbol errors within that result; empty/short
+history retains evidence and explicit unavailable metrics. No fictional fallback.
+Raw price change is not total return, corporate actions remain unchecked, and
+raw-return variability is neither annualized nor a reliable investment-risk measure.
+Existing three-stock research, fictional tools and watchlist contracts are unchanged.
+
+Offline tests use synthetic fixtures and captured mocked SDK requests. One
+user-reported live success is recorded below; broader live compatibility and
+comprehensive mounted-browser behavior remain unverified.
+Structured-output behavior follows the [Gemini documentation](https://ai.google.dev/gemini-api/docs/structured-output)
+and installed SDK configuration (one attempt, bounded timeout, no tools); schema
+compliance alone does not establish semantic target accuracy.
+
+Later manual check (not automated): configure backend-only keys privately, then from
+`backend`, start one local worker:
+
+```sh
+MARKET_DATA_PROVIDER=demo RESEARCH_ENABLED=false STOCK_SEARCH_ENABLED=true REAL_HISTORY_ENABLED=true REAL_RESEARCH_ENABLED=true DISCOVERED_QUOTES_ENABLED=false .venv/bin/python -m uvicorn app.main:app --env-file .env --host 127.0.0.1 --port 8000 --workers 1
+```
+
+Use the frontend procedure below/in its README. Searching consumes a provider
+attempt; submitting research consumes one model call and potentially one history
+attempt. Choose dates inside the moving compact snapshot. Never paste provider
+bars or account credentials into the instruction. Public deployment and external
+data-use permissions remain separate unresolved concerns.
+
+Selected-stock planner diagnosis: a manual IBM instruction for 2026-11-02 through
+2026-11-30 returned `invalid_model_output` after one model call and zero history
+retrievals. The actual rejected output is unknown; no cause or live compatibility
+is inferred from that result. A synthetic valid plan for the same instruction passes
+offline. The captured outbound schema matches `DiscoveredPlan`; cross-field status,
+unique intents and exact request binding are additional backend checks.
+
+Safe server diagnostics now emit only fixed `category`/`field` identifiers:
+`malformed_json`, `schema_invalid`, `unsupported_intent`, `inconsistent_plan`,
+`duplicate_intent`, `date_mismatch`, `symbol_mismatch`, `response_shape`, or
+`response_size`. Symbol mismatch retains its clarification behavior. No actual
+field values, output, instruction, reference or exception strings are logged.
+One later explicit manual attempt can identify the first failing stage; share only
+that diagnostic category/field and the safe public outcome, never raw model output.
+These diagnostics do not loosen validation or add retries/provider retrievals.
+
+A subsequent manual attempt returned `model_unavailable` with no invalid-plan log.
+That public message also covers failures inside the SDK call, before plan extraction.
+`Discovered planner call failure` now reports fixed categories and, only when valid,
+a numeric HTTP status: timeout, transport, authentication rejection (401), permission
+(403), quota/throttling (429), model-or-resource-not-found (404), service unavailable
+(503), other request/server errors, response JSON decoding, SDK validation or unknown
+failure. A 404 does not prove a model was removed; 403 does not establish bad credentials;
+429 does not distinguish daily quota from throttling. SDK validation may concern
+request configuration or response deserialization. Unknown exceptions stay unknown.
+No message/body/status string is inspected or logged. Public outcome mapping, model,
+limits, timeouts and retries remain unchanged. The live cause is still unverified;
+one later explicit attempt can expose only the fixed category and numeric status.
+
+An earlier user-reported attempt reached plan validation and logged only
+`unsupported_intent field=kind`. This establishes a rejected intent operation,
+not its actual value. Offline capture showed the installed SDK passed Pydantic's
+`kind: {type: string, const: report}` through unchanged; response extraction does
+not rename or convert kinds. Backend validation still requires literal `report`.
+The dedicated outgoing schema now represents that same restriction with
+`enum: [report]`, documented for strings in Google's
+[structured-output guide](https://ai.google.dev/gemini-api/docs/structured-output)
+(checked December 12, 2026). The supported-subset list does not list `const`;
+this is compatibility hardening, not proof that the live service ignored it.
+The prompt explicitly distinguishes operation `kind` from `metric`, gives a static
+raw-change/SMA20 intent example, and forbids converting comparisons into reports.
+Captured mocked HTTP tests cover this transmitted schema and the unchanged strict
+parser, missing/invalid/wrong-type kinds, one model call, zero history retrievals
+on rejection, no evidence in model requests and one-attempt SDK configuration.
+The actual rejected value and the cause of earlier failures remain unknown despite
+the later success recorded below. No arbitrary kinds are accepted or repaired.
+
+#### User-reported live verification — December 12, 2026
+
+Instruction: “Report raw closing-price change and SMA20 for IBM from 2026-11-02
+to 2026-11-30.” The user reported `status: answered`, one model call and one
+history retrieval. IBM raw closing-price change was `-2.879094` percent and raw
+SMA20 was `241.775000` USD. Both findings covered November 2–30, 2026, with
+20 observations and linked to evidence `drh1`.
+
+This records one successful live request, not general model reliability,
+independent provider accuracy, public-display permission or comprehensive browser
+behavior. It does not establish the cause of earlier failures or prove which
+change caused success. Captured mocked-request tests separately check that provider
+evidence is excluded from Gemini requests; the live UI observations alone do not
+establish that isolation. Corporate actions remain unchecked, raw price change is
+not total return, and broader accessibility, cancellation and failure-case browser
+checks remain pending.

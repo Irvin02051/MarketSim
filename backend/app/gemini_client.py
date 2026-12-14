@@ -25,6 +25,41 @@ DEFAULT_MODEL = 'gemini-3.5-flash-lite'
 logger = logging.getLogger(__name__)
 
 
+def log_discovered_planner_failure(error: Exception):
+    """Classify the SDK boundary without inspecting or rendering error bodies."""
+    status = None
+    category = 'unknown_failure'
+    if isinstance(error, errors.APIError):
+        candidate = error.code
+        if type(candidate) is int and 100 <= candidate <= 599:
+            status = candidate
+        category = 'sdk_provider_error'
+    elif isinstance(error, httpx.HTTPStatusError):
+        candidate = error.response.status_code
+        if type(candidate) is int and 100 <= candidate <= 599:
+            status = candidate
+        category = 'http_error'
+    elif isinstance(error, (httpx.TimeoutException, asyncio.TimeoutError)):
+        category = 'timeout'
+    elif isinstance(error, httpx.TransportError):
+        category = 'transport_failure'
+    elif isinstance(error, json.JSONDecodeError):
+        category = 'response_json_decode'
+    elif isinstance(error, ValidationError):
+        # The SDK can validate request configuration OR deserialize a response.
+        category = 'sdk_validation'
+    if status is not None:
+        category = {400: 'request_rejected', 401: 'authentication_rejected',
+                    403: 'permission_denied', 404: 'model_or_resource_not_found',
+                    408: 'timeout', 429: 'quota_or_throttling',
+                    503: 'service_unavailable', 504: 'timeout'}.get(
+                        status, 'provider_server_error' if status >= 500 else category)
+    if status is None:
+        logger.warning('Discovered planner call failure category=%s', category)
+    else:
+        logger.warning('Discovered planner call failure category=%s status=%d', category, status)
+
+
 def log_agent_failure(error: Exception, model_call: int):
     """Log metadata only; never stringify exceptions or attach tracebacks."""
     status = None
@@ -223,6 +258,67 @@ class GeminiClient:
         try:
             return validate_plan(RealResearchPlan.model_validate_json(text), request)
         except (ValueError, TypeError):
+            raise ModelFailure('invalid_model_output') from None
+
+    async def plan_discovered_research(self, symbol: str, question: str, *, timeout: float = 20.0):
+        """One instruction-only call. No service/evidence argument or follow-up turn."""
+        from app.discovered_research import (
+            PLANNER_INSTRUCTION,
+            DiscoveredPlan,
+            discovered_plan_schema,
+            log_plan_diagnostic,
+            log_plan_validation,
+            validate_discovered_plan,
+        )
+        question = RealResearchInput(question=question).question
+        if timeout <= 0:
+            raise ModelFailure('research_timeout')
+        timeout = min(timeout, 20.0)
+        try:
+            response = await asyncio.wait_for(self.client.aio.models.generate_content(
+                model=self.model, contents=json.dumps({'selected_symbol': symbol, 'question': question}),
+                config=types.GenerateContentConfig(
+                    system_instruction=PLANNER_INSTRUCTION,
+                    response_mime_type='application/json',
+                    response_json_schema=discovered_plan_schema(),
+                    candidate_count=1, max_output_tokens=1024, tools=[],
+                    automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+                    automatic_continuation=False,
+                    http_options=types.HttpOptions(timeout=max(1, int(timeout * 1000)),
+                                                  retry_options=types.HttpRetryOptions(attempts=1)),
+                ),
+            ), timeout)
+        except errors.APIError as error:
+            log_discovered_planner_failure(error)
+            raise ModelFailure('model_quota' if error.code == 429 else 'model_unavailable') from None
+        except (httpx.TimeoutException, asyncio.TimeoutError) as error:
+            log_discovered_planner_failure(error)
+            raise ModelFailure('research_timeout') from None
+        except Exception as error:  # noqa: BLE001 -- fixed diagnostic metadata only.
+            log_discovered_planner_failure(error)
+            raise ModelFailure('model_unavailable') from None
+        try:
+            content = checked_content(response)
+        except ModelFailure as error:
+            if error.code == 'invalid_model_output':
+                log_plan_diagnostic('response_shape', 'response')
+            raise
+        parts = content.parts or []
+        if content.role != 'model' or not parts or any(
+            any(value is not None for value in part.model_dump(
+                exclude={'text', 'thought', 'thought_signature'}, exclude_none=True,
+            ).values()) for part in parts
+        ):
+            log_plan_diagnostic('response_shape', 'response')
+            raise ModelFailure('invalid_model_output')
+        text = ''.join(part.text or '' for part in parts if not part.thought)
+        if len(text) > 16_000:
+            log_plan_diagnostic('response_size', 'response')
+            raise ModelFailure('invalid_model_output')
+        try:
+            return validate_discovered_plan(DiscoveredPlan.model_validate_json(text), symbol, question)
+        except (ValueError, TypeError) as error:
+            log_plan_validation(error)
             raise ModelFailure('invalid_model_output') from None
 
     async def agent_turn(self, conversation: list[types.Content], *, timeout: float,

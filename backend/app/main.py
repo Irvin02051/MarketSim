@@ -13,6 +13,11 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from app.auth import Identity, IdentityVerifier, require_identity
+from app.discovered_research import (
+    DiscoveredResearch,
+    DiscoveredResearchInput,
+    DiscoveredResearchResult,
+)
 from app.gemini_client import DEFAULT_MODEL, GeminiClient, configured_client
 from app.historical_data import HistoricalInput, HistoricalResult, get_history
 from app.market_data import (
@@ -331,7 +336,7 @@ async def research_agent(body: AgentInput, request: Request):
 
 @app.exception_handler(RequestValidationError)
 async def safe_real_research_validation(request: Request, error: RequestValidationError):
-    if request.url.path == '/api/research/real':
+    if request.url.path in ('/api/research/real', '/api/research/real/discovered'):
         # Do not echo pasted datasets or other rejected body fields.
         return JSONResponse(status_code=422, content={'detail': MESSAGES['invalid_instruction']},
                             headers={'Cache-Control': 'no-store'})
@@ -372,5 +377,35 @@ async def real_research(body: RealResearchInput, request: Request):
         raise
     except Exception:  # noqa: BLE001 -- keep unexpected implementation details out of HTTP responses.
         raise HTTPException(status_code=500, detail='Real research execution failed.', headers=headers) from None
+    finally:
+        active.release()
+
+
+@app.post('/api/research/real/discovered', response_model=DiscoveredResearchResult)
+async def discovered_research(body: DiscoveredResearchInput, request: Request):
+    headers = {'Cache-Control': 'no-store'}
+    workflow = request.app.state.real_research
+    history, model = workflow.service, workflow.model
+    if (not workflow.enabled or not request.app.state.real_history_enabled
+            or history is None or model is None or history.mode != 'alpha_vantage'
+            or history.closed or not history.api_key.strip() or history.client.is_closed
+            or model.http_client.is_closed):
+        raise HTTPException(503, 'Discovered research is disabled or unavailable.', headers=headers)
+    try:
+        selection = request.app.state.stock_search.resolve(body.selection_ref, body.symbol).model_copy(deep=True)
+    except QuoteError as error:
+        raise HTTPException(error.status, error.detail, headers=headers) from None
+    active = request.app.state.research.active
+    if not active.acquire(blocking=False):
+        raise HTTPException(429, 'Another research request is active; try again later.', headers=headers)
+    try:
+        result = await DiscoveredResearch(model, history).run(body, selection)
+        if result.code == 'research_failed':
+            raise HTTPException(500, 'Discovered research execution failed.', headers=headers)
+        return JSONResponse(content=result.model_dump(mode='json'), headers=headers)
+    except HTTPException:
+        raise
+    except Exception:  # noqa: BLE001 -- never expose unexpected execution details.
+        raise HTTPException(500, 'Discovered research execution failed.', headers=headers) from None
     finally:
         active.release()
