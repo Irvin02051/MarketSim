@@ -1,3 +1,4 @@
+import PaperTradingPage from './pages/PaperTradingPage'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import RequireAuth from './auth/RequireAuth'
 import WatchlistPage from './pages/WatchlistPage'
@@ -17,6 +18,7 @@ export default function App() {
     <Route path="/login" element={<LoginPage />} />
     <Route path="/signup" element={<SignupPage />} />
     <Route path="/watchlist" element={<RequireAuth><WatchlistPage /></RequireAuth>} />
+    <Route path="/paper-trading" element={<RequireAuth><PaperTradingPage /></RequireAuth>} />
     <Route path="/account" element={<RequireAuth><AccountPage /></RequireAuth>} />
     <Route path="/dashboard" element={<DashboardPage />} />
     <Route path="/research" element={<ResearchPage />} />

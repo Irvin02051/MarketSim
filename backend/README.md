@@ -2068,3 +2068,31 @@ evidence is excluded from Gemini requests; the live UI observations alone do not
 establish that isolation. Corporate actions remain unchecked, raw price change is
 not total return, and broader accessibility, cancellation and failure-case browser
 checks remain pending.
+
+### Paper-trading cash account
+
+After the [database migration and isolation checks](../supabase/README.md), use
+the same Supabase project URL, publishable key and verified user token as the
+watchlist. Both methods on `/api/paper-account` accept no body or query parameters.
+
+- GET returns 200 with `{"account":null}` when the account has never been opened.
+- Explicit POST invokes the no-argument initialization RPC once and reads back the
+  result. First creation and repeats return 200 with the same account structure.
+- An account contains `currency` (USD), `cash`, `created_at`, and `opening_funding`
+  with `amount` and `created_at`. Monetary values are two-place decimal strings.
+  Opening funding is exactly `100000.00` virtual USD. There is no trading or valuation.
+
+Responses are no-store. Missing/rejected credentials yield 401, denied access 403,
+unexpected parameters 422, and unavailable configuration, database failures,
+invalid representations or deadline expiry 503. The ten-second deadline includes
+authentication and readback. A failed POST may already have committed. Reconcile
+with GET before another explicit attempt. No automatic write retries, quotes or AI
+requests are involved. Database grants and RLS also protect direct Data API access.
+
+#### Local verification — December 17, 2026
+
+All 292 backend tests, Ruff and pip check previously passed. The mocked Data API
+tests cover account creation, exact decimal serialization and readback after a lost response.
+
+Hosted deployment, authenticated browser checks and live PostgREST response
+verification remain pending.

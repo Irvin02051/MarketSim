@@ -229,3 +229,50 @@ migration replay applied both versions. All 43 pgTAP assertions passed afterward
 The identified marketsim-watchlist-tests database had no users or membership rows
 before replay. It was stopped afterward with its volume preserved. These results
 do not establish hosted migration state or end-to-end JWT verification.
+
+## Paper account migration and review
+
+Review `20261217000000_paper_accounts.sql` after both watchlist migrations.
+Each auth user can own one virtual USD cash row and one immutable opening entry.
+The two primary keys enforce uniqueness and the cascading foreign keys remove
+both records on user deletion. The authenticated role can only SELECT its own
+rows. Anonymous clients have no access. No client role can modify either table
+directly. The only initialization RPC takes no arguments, rejects a missing
+subject, uses a fixed empty search path and qualified objects, and runs as the
+trusted postgres owner. Keep that owner outside application credentials.
+Only a winning account insert creates the 100000.00 opening entry, in the same
+transaction. A repeated call never updates cash. Future trades would need a
+separate atomic operation. No order execution exists here.
+
+Use the disposable local database checks above. Verify the local Docker socket,
+container name, port 55432 and disposable volume before starting or replaying
+anything. With a fresh database or confirmed disposable replay, run:
+
+```sh
+supabase test db --local
+python3 supabase/tests/paper_concurrency.py
+```
+
+The second test runs two real psql sessions inside the identified local container,
+checks that the second waits on the first transaction, verifies one funding entry
+and one balance, then deletes its synthetic user. It requires a local Docker
+context with no DOCKER_HOST override. Neither test verifies hosted Auth or PostgREST.
+
+Before any separately authorized deployment, compare hosted history and schema
+metadata with the reviewed baseline. Stop on drift. Preview with the CLI dry run
+and skip Vault changes. Require only the intended migration pending. Apply only
+after approval, verify history, grants, function owner, RLS and schema cache, then
+release backend before frontend. Check that PostgREST embeds the unique funding
+row as an object and perform the two-user checks in the frontend README.
+
+#### Local verification — December 17, 2026
+
+A fresh replay applied all three migrations on the disposable local database.
+All 82 pgTAP assertions passed (39 paper-account and 43 watchlist assertions).
+The concurrency test passed using two separate PostgreSQL sessions. It observed
+a lock wait before allowing the first transaction to commit. After both commits,
+a separate read confirmed one account and one opening-funding record, each with
+exactly `100000.00` USD. The test then removed its synthetic user.
+
+Hosted deployment, authenticated browser checks and live PostgREST response
+verification remain pending.
