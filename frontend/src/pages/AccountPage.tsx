@@ -43,6 +43,7 @@ export default function AccountPage() {
     </div>
     <IdentityCheck key={auth.user.id} userId={auth.user.id} />
     <p>Saved research and portfolios are not yet connected to this account.</p>
+    <p><Link to="/paper-trading">Paper trading</Link> — manage virtual cash.</p>
     <p><Link to="/watchlist">My watchlist</Link> — save supported symbols to your account.</p>
     <p>The demo dashboard remains public and shows fictional data, not your account balances.</p>
     <p><Link to="/dashboard">Back to demo dashboard</Link></p>

@@ -27,6 +27,8 @@ from app.market_data import (
     Quote,
     QuoteError,
 )
+from app.paper_account import PaperAccounts
+from app.paper_account import router as paper_router
 from app.real_history import (
     DiscoveredHistoryResult,
     HistoricalService,
@@ -64,6 +66,7 @@ async def lifespan(app: FastAPI):
             transport=httpx.AsyncHTTPTransport(retries=0, trust_env=False,
                                              limits=httpx.Limits(max_connections=3)),
     ) as data_client:
+        app.state.paper_accounts = PaperAccounts(data_client)
         app.state.watchlist = WatchlistService.configured(data_client)
         app.state.identity = IdentityVerifier.configured(auth_client)
         budget = ProviderBudget()
@@ -119,6 +122,7 @@ app.add_middleware(
 )
 
 app.include_router(watchlist_router)
+app.include_router(paper_router)
 
 
 @app.get('/api/me', response_model=Identity, responses={

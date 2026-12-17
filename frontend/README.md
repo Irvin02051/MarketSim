@@ -1376,3 +1376,27 @@ evidence is excluded from Gemini requests; the live UI observations alone do not
 establish that isolation. Corporate actions remain unchecked, raw price change is
 not total return, and broader accessibility, cancellation and failure-case browser
 checks remain pending.
+
+### Paper trading
+
+After the database migration is reviewed, tested and deployed separately, sign in
+and follow **Account → Paper trading** (`/paper-trading`). Opening and refreshing
+only read cash. For a new user, verify no account appears until **Create paper-trading
+account** is pressed. Check the one-time virtual USD 100000.00 opening entry, cash
+and timestamps after refresh and reload. Cash is separate from the demo portfolio.
+Orders, holdings, valuation, deposits and resets are unavailable.
+
+In a later manual check, verify a second login cannot see the first user's data,
+including during a pending read. Simulate losing the creation response and refresh
+before trying again. Only an empty successful read unlocks creation. The browser
+bounds session lookup, fetch and parsing to 12 seconds. Check that refresh sends
+only GET and that no market or model requests occur. Controller tests use mocks
+and do not establish mounted-browser or hosted database behavior.
+
+#### Local verification — December 17, 2026
+
+All 183 frontend tests, frontend lint and the environment-isolated production build
+previously passed. The build retained its non-failing bundle-size warning.
+
+Hosted deployment, authenticated browser checks and live PostgREST response
+verification remain pending.
