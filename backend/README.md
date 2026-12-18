@@ -2080,7 +2080,8 @@ watchlist. Both methods on `/api/paper-account` accept no body or query paramete
   result. First creation and repeats return 200 with the same account structure.
 - An account contains `currency` (USD), `cash`, `created_at`, and `opening_funding`
   with `amount` and `created_at`. Monetary values are two-place decimal strings.
-  Opening funding is exactly `100000.00` virtual USD. There is no trading or valuation.
+  Opening funding is exactly `100000.00` virtual USD. This endpoint does not
+  place orders or calculate portfolio value.
 
 Responses are no-store. Missing/rejected credentials yield 401, denied access 403,
 unexpected parameters 422, and unavailable configuration, database failures,
@@ -2100,3 +2101,92 @@ displayed `100000.00` USD and one opening-funding entry. Refreshing, reloading,
 and signing out and back in preserved the balance and creation timestamp.
 Two-account browser isolation and network-request inspection remain pending.
 The browser check did not independently inspect the raw PostgREST response.
+
+## Paper orders — opt-in backend
+
+These routes simulate whole-share orders at a recorded Alpha Vantage end-of-day
+price. There is no market fill, valuation, corporate-action adjustment, short
+selling or margin. There are no frontend trading controls. Keep the feature
+disabled outside reviewed private testing.
+
+### Configuration
+
+- Only `PAPER_TRADING_ENABLED=true` enables these five routes. They require the
+  existing Supabase project URL, publishable key and per-request bearer token.
+  The backend verifies the user anew and derives the owner from that identity.
+- Preview additionally requires `STOCK_SEARCH_ENABLED=true`,
+  `DISCOVERED_QUOTES_ENABLED=true` and the backend Alpha Vantage key. Legacy
+  quotes can stay in demo mode. There is no demo execution price or Gemini call.
+- Preview, confirm and status require the [restricted database login and
+  migration](../supabase/README.md#paper-order-api-integration). Keep
+  `PAPER_ORDER_DB_PASSWORD` backend-only. Set `PAPER_ORDER_DB_HOST` to the
+  matching `db.<project-ref>.supabase.co` or dashboard-confirmed
+  `aws-<number>-<region>.pooler.supabase.com` session host. The database is
+  `postgres` on port 5432. The username is fixed to `marketsim_order_api`
+  with the project suffix added for the pooler. Hosted connections require
+  TLS with hostname and CA verification using the runtime trust store.
+  No insecure fallback. These hosted paths remain unverified.
+- Only the isolated test harness should use `PAPER_ORDER_LOCAL_TEST=true`.
+  This accepts only `127.0.0.1:55432` without TLS. It does not redirect Auth or
+  the Data API to localhost. The test replaces those transports with fixtures.
+- The [asyncpg 0.31.0 driver](https://pypi.org/project/asyncpg/0.31.0/) supports
+  the project's Python 3.10+ baseline and PostgreSQL 17. Its
+  [pool and transaction API](https://magicstack.github.io/asyncpg/current/api/index.html)
+  manages a lazy pool of at most three connections per worker. Connect, acquire,
+  database statement and driver command timeouts are 2, 3, 3 and 4 seconds
+  respectively. Each route has a 20-second deadline including verification.
+  Missing execution settings leave the rest of the application available.
+
+### HTTP contract
+
+All five routes use `Cache-Control: no-store`. Supply no query parameters except
+the optional read cursor. Successful requests return HTTP 200.
+
+1. `POST /api/paper-orders/preview` accepts only `selection_ref` (the current
+   search reference), exact `symbol`, `side` (`buy` or `sell`) and integer
+   `quantity` (1–10000). An existing paper account and eligible discovered
+   US equity in USD are required before quote retrieval. The quote uses the
+   shared cache, coalescing, concurrency cap and attempt budget. Execution
+   uses Decimal parsed directly from the original fixed-point price string,
+   with up to eight fractional digits. The public float remains display-only.
+2. Show the pending terms before confirmation. The response includes the
+   preview UUID, symbol, side, shares, eight-place unit price, two-place
+   total and fees, source, data kind, currency, instrument type, region,
+   trading date, original fetch time, creation time and expiry. Money uses
+   strings. Fees are zero and the final total rounds half up to cents.
+   No funds or shares are reserved. The database caps validity at 120 seconds,
+   six hours since retrieval and the end of the fourth New York calendar day
+   after the trading date, whichever comes first.
+3. After explicit user confirmation, send an empty
+   `POST /api/paper-orders/{preview_id}/confirm`. The database commits
+   `executed`, `expired`, `insufficient_cash`, `insufficient_shares` or
+   `overflow`. Only execution has non-null `executed_at` and `cash_after`.
+   Repeated confirmation of the same preview returns the stored decision,
+   including the original execution receipt after expiry.
+4. Use `GET /api/paper-orders/{preview_id}` to reconcile uncertain outcomes.
+   Cancellation or lost responses cannot reverse a commit. A pending read can
+   race an in-flight transaction. Check again explicitly after it settles before
+   considering another order. Never retry a write automatically. Neither status
+   nor confirmation requests a quote or requires a current discovery reference.
+5. `GET /api/paper-holdings` and `GET /api/paper-trades` use the user-scoped
+   Data API and RLS independently of the execution pool. Each returns
+   `{items, next_cursor}` with at most 25 items and one-row lookahead.
+   Pass the returned cursor URL-encoded as `?cursor=...` until null. Holdings
+   use ascending exact symbols and string quantities for BIGINT precision.
+   Trades use descending execution time and preview UUID, bounded integer shares
+   and decimal strings. Cursors are positions only. Refresh for concurrent changes.
+
+Errors include 401 for missing or rejected authentication, 403 for denied
+Data API access, 404 for unknown or foreign previews, 409 for missing accounts
+or stale selections, 422 for invalid input, 429 for provider limits, 502 for
+unusable quotes, 504 for provider timeout and 503 for disabled, unavailable or
+uncertain operations. A confirmation failure after submission directs the user
+to status. No client-supplied price, cash, user ID or replacement terms are accepted.
+
+### Local verification — December 18, 2026
+
+305 mocked backend tests passed, along with Ruff and pip check. A separate
+[local integration run](../supabase/README.md#paper-order-api-integration)
+used the real restricted login and functions with synthetic quotes and mocked
+HTTP. Hosted provisioning, live Auth/Data API verification and browser trading
+remain pending.

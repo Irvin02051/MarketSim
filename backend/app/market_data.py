@@ -6,10 +6,11 @@ import re
 import time
 from collections import OrderedDict, deque
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from typing import Literal
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 SYMBOLS = ('AAPL', 'MSFT', 'NVDA')
 TTL = 6 * 60 * 60
@@ -83,6 +84,12 @@ class Quote(ProviderQuote):
 class DiscoveredQuote(ProviderQuote):
     source: Literal['alpha_vantage']
     data_kind: Literal['end_of_day']
+    # Cached with the quote but never exposed in the public quote schema.
+    _execution_price: Decimal | None = PrivateAttr(default=None)
+
+    @property
+    def execution_price(self):
+        return self._execution_price
 
 
 def normalize_symbol(symbol: str) -> str:
@@ -154,12 +161,20 @@ def _parse_quote(payload, symbol, fetched_at, result_type):
             if not isinstance(value, str):
                 raise TypeError('Expected provider numeric string')
             return float(value)
-        return result_type(
+        # Parse independently of the legacy float representation. Quotes with
+        # unsupported precision can still be displayed but cannot fund orders.
+        price = raw['05. price']
+        exact = (Decimal(price) if isinstance(price, str)
+                 and re.fullmatch(r'[0-9]{1,12}(?:\.[0-9]{1,8})?', price) else None)
+        result = result_type(
             symbol=symbol, price=number('05. price'), change=number('09. change'),
             change_percent=float(percent[:-1]), high=number('03. high'),
             low=number('04. low'), volume=int(volume), latest_trading_day=date.fromisoformat(day),
             source='alpha_vantage', data_kind='end_of_day', fetched_at=fetched_at,
         )
+        if isinstance(result, DiscoveredQuote):
+            result._execution_price = exact
+        return result
     except (KeyError, ValueError, TypeError, OverflowError):
         raise QuoteError(502, 'Provider returned invalid quote data.') from None
 
@@ -187,7 +202,7 @@ class MarketData:
         if (selection.instrument_type, selection.region, selection.currency) != ('Equity', 'United States', 'USD'):
             raise QuoteError(409, 'Selection is unavailable. Search again explicitly.')
         result = await self._get(selection.symbol, 'alpha_vantage')
-        return DiscoveredQuote.model_validate(result.model_dump() | {'currency': selection.currency})
+        return DiscoveredQuote.model_validate(result)
 
     async def _get(self, symbol, provider):
         if self.closed:
