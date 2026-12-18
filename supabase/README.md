@@ -1,6 +1,6 @@
-# Local watchlist schema and isolation tests
+# Local watchlists, paper accounts and order execution
 
-This directory contains versioned watchlist migrations and real PostgreSQL/pgTAP
+This directory contains versioned migrations and real PostgreSQL/pgTAP
 isolation tests. Application endpoints and UI are documented in the sibling READMEs. The dashboard's
 fictional sample watchlist remains separate from personal saved symbols.
 
@@ -241,8 +241,8 @@ directly. The only initialization RPC takes no arguments, rejects a missing
 subject, uses a fixed empty search path and qualified objects, and runs as the
 trusted postgres owner. Keep that owner outside application credentials.
 Only a winning account insert creates the 100000.00 opening entry, in the same
-transaction. A repeated call never updates cash. Future trades would need a
-separate atomic operation. No order execution exists here.
+transaction. A repeated call never updates cash. The separate local order migration
+below uses that same account and leaves the opening entry unchanged.
 
 Use the disposable local database checks above. Verify the local Docker socket,
 container name, port 55432 and disposable volume before starting or replaying
@@ -274,5 +274,165 @@ a lock wait before allowing the first transaction to commit. After both commits,
 a separate read confirmed one account and one opening-funding record, each with
 exactly `100000.00` USD. The test then removed its synthetic user.
 
-Hosted deployment, authenticated browser checks and live PostgREST response
-verification remain pending.
+The hosted migration was applied and its history and catalog metadata verified.
+In a manual browser check, the user reported that creating the paper account
+displayed `100000.00` USD and one opening-funding entry. Refreshing, reloading,
+and signing out and back in preserved the balance and creation timestamp.
+Two-account browser isolation and network-request inspection remain pending.
+The browser check did not independently inspect the raw PostgREST response.
+
+## Paper orders — local database only
+
+`20261218000000_paper_order_execution.sql` adds simulated whole-share purchases
+and sales against an existing account. No order endpoint, trading UI, hosted
+provisioning or deployment is included. Prices represent recorded end-of-day
+observations. There is no live fill, adjustment for splits or dividends,
+symbol-change handling, margin, short selling, cash top-up or reset.
+
+### Trust and permissions
+
+The migration creates two dedicated NOLOGIN roles. Neither owns a table, has
+role administration rights or bypasses RLS.
+
+- `marketsim_execution` can use the unexposed `paper_private` schema and call
+  exactly three order functions. It cannot read or write the financial tables
+  directly. Anonymous, authenticated and service roles have no execution grant.
+- `marketsim_order_owner` owns the three security-definer functions. Each uses an
+  empty search path, qualified objects and UTC. Preview, confirmation and status
+  each set `marketsim.owner` locally from their own actor argument before
+  public table access. Only this role has the additional
+  actor-scoped RLS policies. Its account privileges cover reading user ID and
+  cash and updating cash alone. It can maintain holdings and insert and read
+  previews, decisions and trades. It cannot edit terms, rewrite decisions or
+  modify opening funding. The existing authenticated account policies still
+  use `auth.uid()`. Setting the actor variable grants ordinary users nothing.
+- A future trusted backend must authenticate the user, resolve an eligible
+  discovered US equity in USD and supply the exact ticker and matching Alpha
+  Vantage end-of-day quote, trading date and original fetch time. The database
+  validates syntax, price bounds and timing. **It trusts the execution credential
+  for identity and price provenance.** Possession permits orders on behalf of
+  any user. Never accept client prices or actor IDs, substitute demo data or
+  treat watchlist membership as provider eligibility.
+
+Before any separately approved rollout, review role/schema name conflicts and
+migration-role permissions to create roles and transfer function ownership.
+The migration fails on existing names. Keep `paper_private` outside Data API
+exposed schemas. Provision a separate backend-only LOGIN with NOINHERIT, DB
+connect access and permission to SET ROLE to `marketsim_execution` only, without
+admin option, owner membership, elevated privileges or direct financial grants.
+Use a protected, rotatable database credential over verified TLS. Do not use a
+service key or expose this connection to React. No login or password is created
+here. Check effective grants, including PUBLIC defaults, in the target environment
+before enabling any caller.
+
+### Execution contract
+
+Use one short READ COMMITTED transaction per call with
+`SET LOCAL ROLE marketsim_execution`. Each function returns JSONB. Use
+parameterized arguments. Always finish the transaction before returning a
+connection to the pool. Roll back failed transactions and discard connections
+whose state is uncertain. A pre-existing session default can reappear after
+commit or rollback. Never read it as an identity or rely on a previous call
+to establish scope. The execution role itself has no table access, and the
+private preview lookup checks both the actor and preview ID.
+
+1. `paper_private.preview_order(actor uuid, ticker text, direction text, shares numeric,
+   price numeric, market_day date, retrieved timestamptz)` records immutable
+   terms, without reserving cash or shares. Use exact case and punctuation
+   under the watchlist ticker grammar, `buy` or `sell`, and 1–10000 whole shares.
+   Unit prices are positive finite NUMERIC below 10¹² with up to eight decimal
+   places. Multiply first and round once to cents, half up for positive amounts.
+   For example, three shares at 1.005 cost 3.02 USD. Fees are zero. Total must
+   be positive and below 10¹⁶. Invalid terms raise SQLSTATE `22023`. An absent
+   account returns `not_found` and is never created by the order functions.
+2. Show the returned `preview_id`, symbol, side, quantity, unit price, total,
+   fees, currency, source, data kind, instrument type, region, trading date,
+   fetch time, creation time and expiry. Money in these responses uses decimal
+   strings. The database clock allows a fetch less than six hours old, never
+   in the future. Trading date must be today or one of the previous four
+   calendar dates in America/New_York and no later than the local fetch date.
+   This does not verify exchange sessions. Expiry is the earliest of 120 seconds
+   from preview creation, six hours from retrieval, or New York midnight starting
+   the fifth day after the trading date. Equality with expiry is too late.
+3. Only after explicit confirmation call `paper_private.confirm_order(actor uuid,
+   ticket uuid)` with that preview ID. No terms can be overridden. The function
+   locks the account first, checks for a recorded decision, then locks any
+   existing holding and checks expiry with the current database clock after
+   waiting. Successful execution updates cash and shares, removes a zero holding,
+   and inserts one trade and one decision atomically. The preview ID is the
+   idempotency key. Repeats return the original receipt including `executed_at`
+   and `cash_after`, even after expiry or later trades.
+4. **Commit normal returns, including rejections**, before reporting the outcome.
+   `expired`, `insufficient_cash`, `insufficient_shares` and `overflow` are permanent
+   once committed. Cash must fit NUMERIC(18,2) and holdings a positive BIGINT.
+   A new attempt needs a new preview and confirmation. A SQL failure rolls
+   back the entire operation. Never report a rolled-back decision as final.
+5. For an uncertain response, reconcile with `paper_private.order_status(actor uuid,
+   ticket uuid)`. Unknown and foreign previews both return only `not_found`.
+   Otherwise this returns the terms and stored decision or, without a committed
+   decision, `pending` or elapsed `expired`. A concurrent uncommitted transaction
+   may still finish. Check again after it settles before considering a new
+   order. Cancelling a browser request cannot undo a commit.
+
+Authenticated users can SELECT only their own `public.paper_trades` and
+`public.paper_holdings`. Use the security-invoker functions
+`public.paper_trades_page(before_time, before_id)` and
+`public.paper_holdings_page(after_symbol)` for pages of at most 50. Omit cursors
+initially, then pass the last execution time and preview UUID together in
+descending order, or the last exact symbol in ascending C order. Direct owner
+SELECT has RLS but does not impose the page limit. Deleting an auth user cascades
+through their account, opening entry, previews, decisions, holdings and trades.
+There is no automatic history pruning.
+
+### Isolated order tests
+
+Keep the original watchlist project and its volume intact. Verify a local Docker
+socket, unused ports 55432 and 55430, and no conflicting `marketsim-order-tests`
+container or volume before a fresh run. Stop on unknown state. From the repository
+root, use a fresh temporary directory without a hosted link or environment files.
+
+```sh
+testroot=$(mktemp -d)
+mkdir -p "$testroot/supabase/tests"
+sed 's/marketsim-watchlist-tests/marketsim-order-tests/' supabase/config.toml > "$testroot/supabase/config.toml"
+cp -R supabase/migrations "$testroot/supabase/"
+cp -R supabase/tests/database "$testroot/supabase/tests/"
+sed 's/supabase_db_marketsim-watchlist-tests/supabase_db_marketsim-order-tests/' \
+  supabase/tests/paper_concurrency.py > "$testroot/paper_concurrency.py"
+(cd "$testroot" && supabase db start && supabase test db --local && python3 paper_concurrency.py)
+python3 supabase/tests/paper_order_concurrency.py
+(cd "$testroot" && supabase stop)
+```
+
+Check each command before proceeding. First startup on a fresh volume replays
+the migrations. Stopping preserves the test volume. The pgTAP harness uses
+transaction-only grants for role switching and rolls back its fixtures. The
+race harness checks container, volume, port and migration version. It uses
+local socket setup privileges, switches to the restricted role for orders,
+observes blocking via `pg_blocking_pids`, checks committed results from separate
+sessions and deletes both synthetic users.
+
+Local PostgreSQL 17.11 verification on December 17, 2026 applied all four
+migrations. All 201 pgTAP assertions passed (119 orders, 39 accounts, 43
+watchlist). Concurrent initialization, competing buys, competing sells,
+duplicate confirmation and expiry during a lock wait passed. Tests include
+wrong-owner access, direct SQL mutation attempts, rollback after a forced
+trade insert failure and reinitialization after trading.
+
+On December 18, the expanded suite passed all 221 assertions (139 orders,
+39 accounts and 43 watchlist) on the restored local project. Additional
+checks covered role memberships, column grants, null actors and a conflicting
+owner setting. All four order races passed again with observed lock waits.
+One PostgreSQL session alternated between two synthetic owners with a
+conflicting session default across commit and rollback. Foreign requests
+returned `not_found`. A rolled-back execution left the preview pending and
+both users' balances, shares and trade counts unchanged. This tests session
+reuse directly in PostgreSQL. Application connection pooling remains untested.
+
+Direct HTTP bypass checks remain pending. This database-only setup disables
+PostgREST and no local PostgREST executable or image was available. Before
+integration, use an isolated local Data API with anonymous and two authenticated
+identities. Verify foreign reads return no rows, direct writes fail, and
+private functions cannot be called even with a forged actor or price. Verify
+unchanged balances and ledger rows through a separate database session.
+SQL role tests alone do not exercise JWT handling, schema exposure or HTTP.

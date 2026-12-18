@@ -2094,5 +2094,9 @@ requests are involved. Database grants and RLS also protect direct Data API acce
 All 292 backend tests, Ruff and pip check previously passed. The mocked Data API
 tests cover account creation, exact decimal serialization and readback after a lost response.
 
-Hosted deployment, authenticated browser checks and live PostgREST response
-verification remain pending.
+The hosted migration was applied and its history and catalog metadata verified.
+In a manual browser check, the user reported that creating the paper account
+displayed `100000.00` USD and one opening-funding entry. Refreshing, reloading,
+and signing out and back in preserved the balance and creation timestamp.
+Two-account browser isolation and network-request inspection remain pending.
+The browser check did not independently inspect the raw PostgREST response.
