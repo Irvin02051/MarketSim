@@ -284,8 +284,9 @@ The browser check did not independently inspect the raw PostgREST response.
 ## Paper orders — local database only
 
 `20261218000000_paper_order_execution.sql` adds simulated whole-share purchases
-and sales against an existing account. No order endpoint, trading UI, hosted
-provisioning or deployment is included. Prices represent recorded end-of-day
+and sales against an existing account. The [backend integration](#paper-order-api-integration)
+now uses these functions. Trading UI, hosted provisioning and deployment remain
+pending. Prices represent recorded end-of-day
 observations. There is no live fill, adjustment for splits or dividends,
 symbol-change handling, margin, short selling, cash top-up or reset.
 
@@ -436,3 +437,61 @@ identities. Verify foreign reads return no rows, direct writes fail, and
 private functions cannot be called even with a forged actor or price. Verify
 unchanged balances and ledger rows through a separate database session.
 SQL role tests alone do not exercise JWT handling, schema exposure or HTTP.
+
+## Paper order API integration
+
+The [FastAPI routes](../backend/README.md#paper-orders--opt-in-backend) reuse
+the four existing migrations. No new migration is needed for the API. The
+paper-account deployment above does not deploy the separate order migration.
+
+Before any hosted use, separately review the order migration, role ownership,
+database TLS trust and Data API permissions. After separate approval, the
+backend will need a dedicated `marketsim_order_api` LOGIN with NOINHERIT,
+database CONNECT and only `marketsim_execution` membership with SET enabled,
+INHERIT and ADMIN disabled. No table access, elevated attributes or other
+memberships. The backend checks the session role and grants on new physical
+connections. It uses a parameterized function call in a READ COMMITTED
+transaction under `SET LOCAL ROLE marketsim_execution`. Keep the login separate
+from authenticated clients and from the non-login function owner. Use the
+user's own access token and project publishable key for account and paged
+ledger reads. Never share execution credentials with a browser.
+
+### Reproduce the local integration test
+
+Use the database-only prerequisites above. Verify an unused local Docker
+context, ports 55432 and 55430, and no conflicting `marketsim-order-api-tests`
+project. Stop on unknown state. From the repository root, with backend
+requirements installed, check each step before continuing.
+
+```sh
+testroot=$(mktemp -d)
+mkdir -p "$testroot/supabase/tests"
+sed 's/marketsim-watchlist-tests/marketsim-order-api-tests/' supabase/config.toml > "$testroot/supabase/config.toml"
+cp -R supabase/migrations "$testroot/supabase/"
+cp -R supabase/tests/database "$testroot/supabase/tests/"
+(cd "$testroot" && supabase db start && supabase test db --local)
+PYTHONPATH=backend backend/.venv/bin/python backend/tests/local_paper_orders.py -v
+(cd "$testroot" && supabase stop)
+```
+
+The opt-in script checks the Docker socket, container, volume, port, latest
+migration and absence of users. It creates a synthetic owner and temporary
+local login with a random password through the container socket. Setup and
+inspection use local administrative privileges. The application uses only
+the restricted login. Cleanup removes the owner and login after pool shutdown.
+If interrupted, inspect the disposable project before reuse. Stopping preserves
+its volume. Do not use a linked project, real users or hosted credentials.
+
+On December 18, 2026 a fresh isolated replay and all 221 pgTAP assertions
+passed. The existing initialization and order concurrency scripts also passed
+with only the temporary container name substituted. The standalone backend
+test exercised a buy, a sell, insufficient cash and shares, duplicate
+confirmation, foreign status denial and receipt reconciliation. The buy and
+sale left two trades, no holdings, unchanged opening funding and `100000.00`
+USD cash. Direct account reads by the execution role failed as intended.
+Cancellation returned a clean connection with the same PostgreSQL process ID.
+
+The harness mocked Auth, discovery, quotes and Data API HTTP calls. It fed
+real PostgreSQL page-function JSON through the mocked transport. PostgREST
+was unavailable locally, so direct HTTP bypass and end-to-end token handling
+remain unverified. No hosted order migration or role provisioning was performed.
