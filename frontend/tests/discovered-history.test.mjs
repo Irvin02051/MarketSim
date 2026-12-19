@@ -117,6 +117,7 @@ test('search component binds child to selected reference/symbol, retains results
     react: { ...require('react'), useState: initial => [typeof initial === 'string' ? 'Synthetic' : state, value => { if (typeof value !== 'string') state = value }],
       useRef: () => ({ current: null }), useEffect: effect => effect() },
     'react-router-dom': { Link: ({ children }) => createElement('a', null, children) },
+    '../components/PaperOrders': { __esModule: true, default: () => null },
     '../components/DiscoveredWatchlistSave': { __esModule: true, default: () => null },
     '../components/DiscoveredResearch': { __esModule: true, default: () => null },
     '../components/DiscoveredQuote': { __esModule: true, default: () => null },

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import DiscoveredWatchlistSave from '../components/DiscoveredWatchlistSave'
+import PaperOrders from '../components/PaperOrders'
 import DiscoveredResearch from '../components/DiscoveredResearch'
 import DiscoveredQuote from '../components/DiscoveredQuote'
 import DiscoveredHistory from '../components/DiscoveredHistory'
@@ -39,6 +40,9 @@ export default function StockSearchPage() {
         {state.selected && <p>Selected {state.selected.name} ({state.selected.symbol}) for review. Selection itself makes no additional request.</p>}
       </>}
     </div>
+    {import.meta.env.VITE_PAPER_TRADING_ENABLED === 'true' &&
+      <PaperOrders selection={enabled && state.status === 'loaded' && state.selected
+        ? { selection_ref: state.result.selection_ref, symbol: state.selected.symbol } : undefined} />}
       {enabled && import.meta.env.VITE_REAL_HISTORY_ENABLED === 'true' && import.meta.env.VITE_REAL_RESEARCH_ENABLED === 'true' && state.status === 'loaded' && state.selected &&
       <DiscoveredResearch key={`${state.result.selection_ref}:${state.selected.symbol}`} reference={state.result.selection_ref} symbol={state.selected.symbol} name={state.selected.name} />}
       {enabled && state.status === 'loaded' && state.selected &&

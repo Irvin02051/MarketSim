@@ -1,7 +1,8 @@
 # MarketSim frontend
 
-React dashboard with static demo data, an API health indicator, a research interface,
-and fictional stock-history charts. Authentication uses Supabase when configured; portfolio data and trading remain demos.
+React dashboard with demo data, stock discovery, charts and research. Supabase
+authentication enables personal watchlists and paper accounts. Simulated orders
+are a separate private-testing option. The dashboard portfolio stays fictional.
 
 ## Run both servers (separate terminals)
 
@@ -983,7 +984,7 @@ procedure above; no backend changes or checks are required for this UI milestone
 
 ## Explicit stock discovery
 
-`/stocks/search` is discovery only. Literal `VITE_STOCK_SEARCH_ENABLED=true`
+`/stocks/search` starts with discovery. Literal `VITE_STOCK_SEARCH_ENABLED=true`
 enables the dashboard link and controls; default false and direct disabled visits
 make no request. Configure the existing `VITE_API_BASE_URL` and the backend opt-in
 search settings described in [backend documentation](../backend/README.md).
@@ -998,8 +999,9 @@ React. Empty, unavailable, quota, malformed, timeout and connection states are s
 
 Results show exact ticker, company, provider-reported Equity/United States/USD,
 source/fetch/cache metadata and relevance score (not investment quality). Selection
-only updates a local summary. There are no new research/watchlist links. The separate opt-in discovered-history
-panel described below can load history; existing stock-page routes remain limited
+updates the local summary and shows eligible controls. Quotes, history, research,
+watchlist saving and paper-order previews each require a separate action.
+Existing stock-page routes remain limited
 to AAPL/MSFT/NVDA. Search metadata does not prove
 an active listing, particular exchange or downstream availability.
 
@@ -1379,26 +1381,104 @@ checks remain pending.
 
 ### Paper trading
 
-After the database migration is reviewed, tested and deployed separately, sign in
-and follow **Account → Paper trading** (`/paper-trading`). Opening and refreshing
-only read cash. For a new user, verify no account appears until **Create paper-trading
-account** is pressed. Check the one-time virtual USD 100000.00 opening entry, cash
-and timestamps after refresh and reload. Cash is separate from the demo portfolio.
-Orders, holdings, valuation, deposits and resets are unavailable.
+Sign in and open **Account → Paper trading** (`/paper-trading`). With
+`VITE_PAPER_TRADING_ENABLED=false` (default), the page still reads virtual cash
+and opening funding. Only a successful empty account read offers **Create
+paper-trading account**. Creation funds the account once with `100000.00` USD.
+If the response is lost, refresh before trying again. Account requests have a
+12-second deadline. Cash excludes holdings and is independent of the demo portfolio.
 
-In a later manual check, verify a second login cannot see the first user's data,
-including during a pending read. Simulate losing the creation response and refresh
-before trying again. Only an empty successful read unlocks creation. The browser
-bounds session lookup, fetch and parsing to 12 seconds. Check that refresh sends
-only GET and that no market or model requests occur. Controller tests use mocks
-and do not establish mounted-browser or hosted database behavior.
+#### Private testing setup
 
-#### Local verification — December 17, 2026
+- Use the existing trusted `VITE_API_BASE_URL`, `VITE_SUPABASE_URL` and
+  `VITE_SUPABASE_PUBLISHABLE_KEY`. Keep all database and provider credentials
+  on the backend. Feature flags control visibility and do not authenticate users.
+- Set `VITE_PAPER_TRADING_ENABLED=true` for order controls, holdings and trade
+  history. Also set `VITE_STOCK_SEARCH_ENABLED=true` to select a stock at
+  `/stocks/search`. The standalone quote panel has its own independent flag.
+- The [backend order API](../backend/README.md#paper-orders--opt-in-backend)
+  requires `PAPER_TRADING_ENABLED=true`. Previews also require backend
+  `STOCK_SEARCH_ENABLED=true`, `DISCOVERED_QUOTES_ENABLED=true` and Alpha Vantage
+  configuration. Review the [database prerequisites](../supabase/README.md#paper-order-api-integration)
+  separately before enabling the workflow. Hosted order migration, restricted
+  login provisioning, live connectivity and direct HTTP Data API tests remain pending.
+
+#### Preview, confirmation and recovery
+
+Select a discovered U.S. equity in USD, choose Buy or Sell, and enter 1–10,000
+whole shares. **Preview simulated order** submits the current reference, exact
+symbol, side and quantity. The backend checks the paper account and discovery
+reference before obtaining an end-of-day quote. An expired selection requires
+another explicit search. There is no demo-price fallback or reservation.
+
+Review the recorded Alpha Vantage price, trading date, retrieval time, fees,
+total and expiration. The UI preserves decimal strings and checks the half-up
+cent total using integer arithmetic. Fees are zero. The preview lasts at most
+120 seconds, capped at six hours after retrieval and the end of the fourth
+New York calendar day after the trading date. The database enforces expiration.
+Changing the selection, side or quantity discards the preview. Only **Confirm
+simulated buy** or **Confirm simulated sell** sends the authenticated, empty
+confirmation POST for that preview ID. No live market fill occurs. Corporate
+actions, portfolio valuation, cost basis and profit/loss are outside this workflow.
+
+Each order or ledger request rechecks the active user's session and has a
+25-second browser deadline. Immediately before confirmation, the UI saves only
+the preview UUID under a user-specific `sessionStorage` key. A storage failure
+blocks dispatch. Changing accounts or selections, leaving the page or cancelling
+browser waiting cannot undo a committed trade. After a lost response or same-tab
+reload, use **Check order status** on discovery or the paper page as the original
+user. A pending, missing, malformed or failed status read keeps the reference.
+Only a validated terminal decision clears it. There is no polling or automatic
+retry. Closing the tab can lose this recovery reference. Check trade history
+before placing another order if the outcome is unclear.
+
+After execution, the receipt stays visible while cash, holdings and trade
+history refresh independently. Failed reads can leave balances stale. Use the
+individual refresh controls. Holdings and trades each show up to 25 rows per
+page with explicit **Load more** controls. These reads need no search, market
+data or Gemini calls.
+
+#### Frontend validation — December 19, 2026
+
+All 195 frontend tests passed, along with lint and the isolated production build
+above. The existing bundle-size warning remains. The Node suite uses synthetic
+fixtures and covers binding, precision, expiry, stale responses, reconciliation
+and pagination. A separate mounted Chrome smoke test also passed with mock
+authentication and fetch, a temporary browser profile and a local test page.
+Run from `frontend/` with installed macOS Chrome, or append a Chrome executable path.
+
+```sh
+env -i PATH="$PATH" HOME="$HOME" node tests/run-paper-browser.mjs
+```
+
+The mounted test exercises duplicate clicks, editing the side, losing the
+confirmation response, changing selection and user, remounting and checking
+status. It checks receipt retention after failed reads and an empty account
+refresh, plus cash-only access with trading disabled. Live end-to-end behavior
+and a true browser reload during confirmation remain unverified.
+
+#### Manual checklist for a separately approved test environment
+
+1. Start with orders disabled. Verify explicit creation, one opening entry and
+   unchanged cash after reload. Test sign-out and a second account during a read.
+2. Enable the reviewed setup. With keyboard navigation and a narrow viewport,
+   select an eligible result. Check that selection and editing send no order.
+   Search and explicit preview may consume provider requests.
+3. Inspect exact terms, change quantity or side, cancel and let a preview expire.
+   Confirm only a fresh preview. Check a single confirmation POST, the receipt,
+   updated cash, holdings and history. Exercise a sale and insufficient funds or
+   shares. Verify pagination and check that ledger reads make no provider calls.
+4. In a controlled test, interrupt a confirmation response, change selection
+   and reload the same tab. Verify user isolation and explicit status recovery
+   without a second write. Interrupt each subsequent read and check that the
+   receipt remains visible and each refresh works independently.
+
+#### Earlier paper-account verification — December 17, 2026
 
 All 183 frontend tests, frontend lint and the environment-isolated production build
 previously passed. The build retained its non-failing bundle-size warning.
 
-The hosted migration was applied and its history and catalog metadata verified.
+The hosted paper-account migration was applied and its history and catalog metadata verified.
 In a manual browser check, the user reported that creating the paper account
 displayed `100000.00` USD and one opening-funding entry. Refreshing, reloading,
 and signing out and back in preserved the balance and creation timestamp.
