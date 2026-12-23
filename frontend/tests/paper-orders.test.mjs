@@ -176,6 +176,8 @@ test('uncertain confirmation survives selection change, unmount and reload, stat
   resolve(Response.json(receipt))
   await work
   assert.ok(requests[1].signal.aborted)
+  // Even after local expiry, a missing, timed-out or pending status cannot settle the order.
+  Date.now.mock.mockImplementation(() => Date.parse(preview.expires_at) + 1)
   assert.equal(attach('other').state().phase, 'idle')
   const next = attach()
   await next.control.preview(draft)

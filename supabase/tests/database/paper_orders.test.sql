@@ -150,7 +150,19 @@ select pg_sleep(greatest(0,extract(epoch from (expires_at-clock_timestamp()))+0.
     from paper_private.previews where id=:'buy';
 select ok(clock_timestamp() >= (:'terms'::jsonb->>'expires_at')::timestamptz,'original preview has elapsed');
 set local role marketsim_execution;
+select is(paper_private.order_status(:'b',:'pending'),'{"status":"not_found"}'::jsonb,
+          'foreign expired preview hidden');
+reset role;
+select is((select count(*) from paper_private.decisions where preview_id=:'pending'),0::bigint,
+          'foreign status cannot decide expiration');
+set local role marketsim_execution;
+select is(paper_private.order_status(:'a',:'pending')->>'status','expired','owner reconciles elapsed preview');
+reset role;
+select is((select outcome from paper_private.decisions where preview_id=:'pending'),'expired',
+          'expiration recorded before later confirmation');
+set local role marketsim_execution;
 select is(paper_private.confirm_order(:'a',:'pending')->>'status','expired','expired preview rejected');
+select is(paper_private.order_status(:'a',:'buy'),:'receipt'::jsonb,'reconcile original receipt after expiry');
 select is(paper_private.confirm_order(:'a',:'buy'),:'receipt'::jsonb,'original receipt after expiry and subsequent trades');
 select paper_private.preview_order(:'a','IBM','buy',1,1,:'today',clock_timestamp())->>'preview_id' as fault \gset
 reset role;

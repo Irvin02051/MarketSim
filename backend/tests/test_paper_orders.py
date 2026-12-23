@@ -10,6 +10,7 @@ from decimal import Decimal
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
+import asyncpg
 import httpx
 from fastapi.testclient import TestClient
 from test_market_data import payload
@@ -217,6 +218,13 @@ class EndpointTests(unittest.TestCase):
         with patch('app.paper_orders.DEADLINE', 0.1):
             self.assertIn('status', self.call(CONFIRM, 503)['detail'])
         self.execute.assert_awaited_once()
+
+    def test_status_lock_timeout_is_unavailable_then_original_receipt_can_be_read(self):
+        self.execute.side_effect = [asyncpg.LockNotAvailableError('SENTINEL'), json.dumps(self.order)]
+        self.assertEqual(self.call(STATUS, 503), {'detail': 'Paper trading unavailable.'})
+        self.execute.assert_awaited_once_with(self.pool, db.STATUS, UUID(USER), UUID(TICKET))
+        self.assertEqual(self.call(STATUS)['status'], 'executed')
+        self.assertEqual(self.execute.await_count, 2)
 
     def test_quote_precision_beyond_float_roundtrip(self):
         data = payload(SYMBOL)
