@@ -1427,8 +1427,12 @@ the preview UUID under a user-specific `sessionStorage` key. A storage failure
 blocks dispatch. Changing accounts or selections, leaving the page or cancelling
 browser waiting cannot undo a committed trade. After a lost response or same-tab
 reload, use **Check order status** on discovery or the paper page as the original
-user. A pending, missing, malformed or failed status read keeps the reference.
-Only a validated terminal decision clears it. There is no polling or automatic
+user. A pending, missing, malformed or failed status read keeps the reference,
+including HTTP 503 while confirmation holds the account lock. Local expiry
+disables new confirmation and cannot settle an outstanding one. Require the
+[database reconciliation correction](../supabase/README.md#order-reconciliation-and-deployment-order)
+before enabling trading. Only a validated terminal decision clears the reference.
+There is no polling or automatic
 retry. Closing the tab can lose this recovery reference. Check trade history
 before placing another order if the outcome is unclear.
 

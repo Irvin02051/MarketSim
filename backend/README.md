@@ -2106,7 +2106,7 @@ The browser check did not independently inspect the raw PostgREST response.
 
 These routes simulate whole-share orders at a recorded Alpha Vantage end-of-day
 price. There is no market fill, valuation, corporate-action adjustment, short
-selling or margin. There are no frontend trading controls. Keep the feature
+selling or margin. The frontend controls require a separate opt-in. Keep the feature
 disabled outside reviewed private testing.
 
 ### Configuration
@@ -2164,8 +2164,12 @@ the optional read cursor. Successful requests return HTTP 200.
    Repeated confirmation of the same preview returns the stored decision,
    including the original execution receipt after expiry.
 4. Use `GET /api/paper-orders/{preview_id}` to reconcile uncertain outcomes.
-   Cancellation or lost responses cannot reverse a commit. A pending read can
-   race an in-flight transaction. Check again explicitly after it settles before
+   Cancellation or lost responses cannot reverse a commit. With the
+   [reconciliation migration](../supabase/README.md#order-reconciliation-and-deployment-order),
+   status may finalize an elapsed preview as expired under the account lock.
+   Use the writable READ COMMITTED execution pool. Status never places an order.
+   A two-second lock timeout returns HTTP 503 without a decision. A pending or
+   unavailable response leaves the outcome unresolved. Check again explicitly before
    considering another order. Never retry a write automatically. Neither status
    nor confirmation requests a quote or requires a current discovery reference.
 5. `GET /api/paper-holdings` and `GET /api/paper-trades` use the user-scoped

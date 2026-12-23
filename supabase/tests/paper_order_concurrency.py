@@ -36,8 +36,8 @@ def verify_target():
     ], text=True).split()
     if (identity[:2] != ["/" + CONTAINER, CONTAINER] or set(identity[2:]) != {"55432"}):
         raise RuntimeError("Unexpected test database, volume or port")
-    if sql("select max(version) from supabase_migrations.schema_migrations;") != "20261218000000":
-        raise RuntimeError("Expected the paper order migration")
+    if sql("select max(version) from supabase_migrations.schema_migrations;") != "20261219000000":
+        raise RuntimeError("Expected the paper order reconciliation migration")
 
 
 def initialize(user):
@@ -102,21 +102,32 @@ def submit(session, user, ticket):
     return int(session.stdout.readline())
 
 
-def race(user, first_ticket, next_ticket, expected):
-    def connection():
-        return subprocess.Popen(PSQL, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+def connection():
+    return subprocess.Popen(PSQL, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
+
+def observe_wait(winner, waiter):
+    for _ in range(30):
+        if sql(f"select {winner}=any(pg_blocking_pids({waiter}));") == "t":
+            return
+        time.sleep(0.05)
+    raise AssertionError("Expected the second session to wait on the first")
+
+
+def wait_until_expired(ticket):
+    sql(f"""
+        select pg_sleep(greatest(0, extract(epoch from expires_at-clock_timestamp()) + 0.05))
+        from paper_private.previews where id='{ticket}';
+    """)
+
+
+def race(user, first_ticket, next_ticket, expected):
     with connection() as first, connection() as second:
         try:
             winner = submit(first, user, first_ticket)
             receipt = json.loads(first.stdout.readline())
             waiter = submit(second, user, next_ticket)
-            for _ in range(30):
-                if sql(f"select {winner}=any(pg_blocking_pids({waiter}));") == "t":
-                    break
-                time.sleep(0.05)
-            else:
-                raise AssertionError("Expected the second confirmation to wait on the first")
+            observe_wait(winner, waiter)
             if expected == "expired":
                 # The waiting request must start in time and expire while blocked.
                 if sql(f"""
@@ -124,10 +135,7 @@ def race(user, first_ticket, next_ticket, expected):
                     where id='{next_ticket}';
                 """) != "t":
                     raise AssertionError("Preview expired before observing the wait")
-                sql(f"""
-                    select pg_sleep(greatest(0, extract(epoch from expires_at-clock_timestamp()) + 0.05))
-                    from paper_private.previews where id='{next_ticket}';
-                """)
+                wait_until_expired(next_ticket)
             first.communicate("commit;\n", timeout=10)
             output, _ = second.communicate("commit;\n", timeout=15)
             if first.returncode or second.returncode:
@@ -145,6 +153,53 @@ def race(user, first_ticket, next_ticket, expected):
         persisted = sql(EXECUTOR + f"select paper_private.order_status('{user}','{ticket}'); commit;")
         if json.loads(persisted) != result:
             raise AssertionError("Committed status differs from confirmation")
+
+
+def reconcile(user, other, *, commit):
+    ticket = preview(user, "buy", 3, "1.005", near_expiry=True)
+    status = f"select paper_private.order_status('{user}','{ticket}');"
+    with connection() as first, connection() as reader:
+        try:
+            writer = submit(first, user, ticket)
+            receipt = json.loads(first.stdout.readline())
+            if receipt["status"] != "executed":
+                raise AssertionError("Confirmation did not execute before expiry")
+            # Keep the financial changes uncommitted across the actual database deadline.
+            wait_until_expired(ticket)
+            foreign = sql(EXECUTOR + f"select paper_private.order_status('{other}','{ticket}'); commit;")
+            if json.loads(foreign) != {"status": "not_found"}:
+                raise AssertionError("Foreign status exposed the in-flight preview")
+            if commit:
+                timed = subprocess.run(
+                    PSQL, input=EXECUTOR + "\\set VERBOSITY sqlstate\n" + status,
+                    capture_output=True, text=True, timeout=8, check=False,
+                )
+                if not timed.returncode or "55P03" not in timed.stderr or timed.stdout.strip():
+                    raise AssertionError("Expected lock timeout without a terminal response")
+                print("Blocked status timed out with SQLSTATE 55P03 and no decision returned")
+            reader.stdin.write(EXECUTOR + "select pg_backend_pid();\n" + status + "\n")
+            reader.stdin.flush()
+            observe_wait(writer, int(reader.stdout.readline()))
+            first.communicate("commit;\n" if commit else "rollback;\n", timeout=5)
+            output, _ = reader.communicate("commit;\n", timeout=5)
+            if first.returncode or reader.returncode:
+                raise AssertionError("Reconciliation session failed")
+        finally:
+            for session in (first, reader):
+                if session.poll() is None:
+                    session.kill()
+    result = json.loads(output)
+    expected = "executed" if commit else "expired"
+    if result["status"] != expected or (commit and result != receipt):
+        raise AssertionError("Reconciliation returned the wrong decision or receipt")
+    if sql(f"select outcome from paper_private.decisions where preview_id='{ticket}';") != expected:
+        raise AssertionError("Terminal status was not persisted")
+    replay = f"select paper_private.confirm_order('{user}','{ticket}');"
+    for statement in (status, replay, replay):
+        if json.loads(sql(EXECUTOR + statement + " commit;")) != result:
+            raise AssertionError("After-expiry replay changed the result")
+    check_state(user, "99996.98|100000.00|3|1" if commit else "100000.00|100000.00|0|0")
+    print(f"Observed status lock wait, persisted {expected} and verified replay after expiry")
 
 
 def check_state(user, expected):
@@ -181,6 +236,8 @@ def main():
         race(user, preview(user, "sell", 1, 1), preview(user, "buy", 1, 2, near_expiry=True), "expired")
         check_state(user, "99997.98|100000.00|2|4")
         print("Preview expiration while waiting for the account lock passed")
+        reconcile(other, user, commit=False)
+        reconcile(other, user, commit=True)
     finally:
         sql(f"delete from auth.users where id in ('{user}', '{other}');")
 

@@ -285,8 +285,8 @@ The browser check did not independently inspect the raw PostgREST response.
 
 `20261218000000_paper_order_execution.sql` adds simulated whole-share purchases
 and sales against an existing account. The [backend integration](#paper-order-api-integration)
-now uses these functions. Trading UI, hosted provisioning and deployment remain
-pending. Prices represent recorded end-of-day
+uses these functions. The opt-in UI is implemented. Hosted order deployment and
+provisioning remain pending. Prices represent recorded end-of-day
 observations. There is no live fill, adjustment for splits or dividends,
 symbol-change handling, margin, short selling, cash top-up or reset.
 
@@ -370,10 +370,41 @@ private preview lookup checks both the actor and preview ID.
    back the entire operation. Never report a rolled-back decision as final.
 5. For an uncertain response, reconcile with `paper_private.order_status(actor uuid,
    ticket uuid)`. Unknown and foreign previews both return only `not_found`.
-   Otherwise this returns the terms and stored decision or, without a committed
-   decision, `pending` or elapsed `expired`. A concurrent uncommitted transaction
-   may still finish. Check again after it settles before considering a new
-   order. Cancelling a browser request cannot undo a commit.
+   A stored decision wins even after the deadline. A preview without a decision
+   can still return `pending`. Check again explicitly after the transaction
+   settles. Cancelling a browser request cannot undo a commit.
+
+### Order reconciliation and deployment order
+
+On the original four migrations, a local confirmation executed before expiry
+and remained uncommitted across the deadline. Another PostgreSQL session saw
+`expired`, then saw the original `executed` receipt after commit. The first
+read had combined the current clock with a snapshot missing the decision.
+
+`20261219000000_paper_order_reconciliation.sql` replaces only `order_status`
+in place. It temporarily grants the migration administrator inherited owner
+rights and revokes that grant in the same transaction. The definer, empty search
+path, UTC setting and execution grants are preserved.
+
+For an elapsed owner-matched preview with no visible decision, status locks the
+same account as confirmation. A separate statement in this volatile function
+gets a fresh READ COMMITTED snapshot after waiting. If confirmation committed,
+status returns that decision. Otherwise status records a permanent `expired`
+decision under the lock. This bookkeeping requires a writable transaction,
+even for the status endpoint. It never executes a trade or changes balances.
+The two-second lock timeout propagates as SQLSTATE `55P03`. Roll back and
+leave recovery open on error. Return results only after commit.
+
+With the last reviewed hosted history through paper accounts, the **expected**
+pending migrations in order are
+
+1. `20261218000000_paper_order_execution.sql`
+2. `20261219000000_paper_order_reconciliation.sql`
+
+An installation already on the first needs only the second. Keep trading disabled
+until both are applied and verified. Recheck hosted history, effective grants,
+role membership and the dry run under separate approval. The previous single-file
+preview predates this correction.
 
 Authenticated users can SELECT only their own `public.paper_trades` and
 `public.paper_holdings`. Use the security-invoker functions
@@ -428,7 +459,29 @@ One PostgreSQL session alternated between two synthetic owners with a
 conflicting session default across commit and rollback. Foreign requests
 returned `not_found`. A rolled-back execution left the preview pending and
 both users' balances, shares and trade counts unchanged. This tests session
-reuse directly in PostgreSQL. Application connection pooling remains untested.
+reuse directly in PostgreSQL. The separate API integration below exercises
+the application connection pool.
+
+On December 19, 2026 an isolated PostgreSQL 17.11 upgrade from four to five
+migrations preserved a synthetic executed receipt, open preview, cash, shares
+and opening funding. A second disposable database replayed all five migrations
+from scratch. All 226 pgTAP assertions passed (144 orders, 39 accounts,
+43 watchlist), as did concurrent initialization and the restricted-login
+FastAPI integration below. The order harness passed on both databases using
+temporary copies targeting only the corresponding disposable container.
+
+The new races held an executed confirmation uncommitted across actual expiry.
+Separate status sessions observed lock waits. After commit they recovered
+the original receipt. After rollback they recorded expiration with no trade.
+The timeout case returned SQLSTATE `55P03` without a result while the writer
+still held the lock. Foreign status stayed hidden. Repeated confirmations
+and status reads after expiry returned identical outcomes, with funding intact.
+The separate mocked suites passed 306 backend and 195 frontend tests, including
+the HTTP 503 mapping and retention of the recovery reference after local expiry.
+Catalog checks confirmed that only the definer and execution role had EXECUTE
+on status. The remaining PostgreSQL 17 creator grant to `postgres` had ADMIN
+enabled and INHERIT and SET disabled. No hosted checks were performed for
+this correction.
 
 Direct HTTP bypass checks remain pending. This database-only setup disables
 PostgREST and no local PostgREST executable or image was available. Before
@@ -441,7 +494,7 @@ SQL role tests alone do not exercise JWT handling, schema exposure or HTTP.
 ## Paper order API integration
 
 The [FastAPI routes](../backend/README.md#paper-orders--opt-in-backend) reuse
-the four existing migrations. No new migration is needed for the API. The
+the five migrations above, including the status correction. The
 paper-account deployment above does not deploy the separate order migration.
 
 Before any hosted use, separately review the order migration, role ownership,

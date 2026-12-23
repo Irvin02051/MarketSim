@@ -72,7 +72,7 @@ class LocalExecution(unittest.TestCase):
         self.assertEqual(info[:2], ['/' + CONTAINER, CONTAINER])
         self.assertEqual(set(info[2:]), {'55432'})
         self.assertEqual(
-            setup_sql('select max(version) from supabase_migrations.schema_migrations;'), '20261218000000'
+            setup_sql('select max(version) from supabase_migrations.schema_migrations;'), '20261219000000'
         )
         self.assertEqual(setup_sql('select count(*) from auth.users;'), '0')
         self.owner = str(uuid4())
