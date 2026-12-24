@@ -2124,8 +2124,17 @@ disabled outside reviewed private testing.
   `aws-<number>-<region>.pooler.supabase.com` session host. The database is
   `postgres` on port 5432. The username is fixed to `marketsim_order_api`
   with the project suffix added for the pooler. Hosted connections require
-  TLS with hostname and CA verification using the runtime trust store.
-  No insecure fallback. These hosted paths remain unverified.
+  TLS with certificate and hostname verification.
+- Leave `PAPER_ORDER_DB_CA_FILE` empty or unset to use Python's default trust
+  store. If the project CA is missing, download the PEM certificate from
+  [Supabase Database Settings → SSL Configuration](https://supabase.com/docs/guides/platform/ssl-enforcement)
+  and set `PAPER_ORDER_DB_CA_FILE=/absolute/path/to/supabase-ca.crt` on the
+  backend. Use a file outside the repository that only trusted users can
+  modify. This adds trust only to the order database SSL context and preserves
+  its default roots and verification settings. If the configured file is
+  missing, unreadable or invalid, the execution pool stays unavailable.
+  There is no fallback to a connection without the configured CA.
+  The CA setting alone does not enable trading.
 - Only the isolated test harness should use `PAPER_ORDER_LOCAL_TEST=true`.
   This accepts only `127.0.0.1:55432` without TLS. It does not redirect Auth or
   the Data API to localhost. The test replaces those transports with fixtures.
@@ -2192,5 +2201,18 @@ to status. No client-supplied price, cash, user ID or replacement terms are acce
 305 mocked backend tests passed, along with Ruff and pip check. A separate
 [local integration run](../supabase/README.md#paper-order-api-integration)
 used the real restricted login and functions with synthetic quotes and mocked
-HTTP. Hosted provisioning, live Auth/Data API verification and browser trading
-remain pending.
+HTTP.
+
+### Hosted database connectivity
+
+The user reported a successful TLS connection through the hosted session
+pooler with trading disabled. The check used `connection_settings()` with
+the configured CA and passed `check_login()`. Both identities started as
+`marketsim_order_api`. In a read-only transaction, `SET LOCAL ROLE
+marketsim_execution` changed `current_user` while `session_user` remained
+`marketsim_order_api`. After the transaction, `current_user` reverted to
+`marketsim_order_api` and the connection closed.
+
+The check accessed no financial records and called no account or order
+functions. Live hosted paper-order execution, HTTP Data API isolation and
+browser verification of the trading flow remain pending.

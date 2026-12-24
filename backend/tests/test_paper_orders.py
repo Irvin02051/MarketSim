@@ -7,6 +7,8 @@ import ssl
 import unittest
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
@@ -324,6 +326,43 @@ class EndpointTests(unittest.TestCase):
 
 
 class DatabaseTests(unittest.IsolatedAsyncioTestCase):
+    def test_pooler_ca_extends_default_tls_context(self):
+        env = ENV | {
+            'PAPER_ORDER_DB_HOST': 'aws-0-us-east-1.pooler.supabase.com',
+            'PAPER_ORDER_DB_PASSWORD': 'SENTINEL',
+            'PAPER_ORDER_DB_CA_FILE': '/test/supabase-ca.crt',
+        }
+        context = ssl.create_default_context()
+        flags = context.verify_flags
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch('ssl.create_default_context', return_value=context) as default,
+            patch.object(context, 'load_verify_locations') as load,
+        ):
+            settings = db.connection_settings()
+        default.assert_called_once_with()
+        load.assert_called_once_with(cafile=env['PAPER_ORDER_DB_CA_FILE'])
+        self.assertIs(settings['ssl'], context)
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertEqual(context.verify_flags, flags)
+        self.assertEqual(settings['user'], 'marketsim_order_api.example')
+        self.assertEqual(settings['port'], 5432)
+
+    async def test_unloadable_ca_prevents_pool_creation(self):
+        env = ENV | {'PAPER_ORDER_DB_HOST': 'db.example.supabase.co', 'PAPER_ORDER_DB_PASSWORD': 'SENTINEL'}
+        with TemporaryDirectory() as directory, patch('asyncpg.create_pool') as create:
+            invalid = Path(directory) / 'invalid.crt'
+            invalid.write_text('not a certificate', encoding='ascii')
+            for path in (Path(directory) / 'missing.crt', invalid):
+                with self.subTest(file=path.name), patch.dict(
+                    os.environ, env | {'PAPER_ORDER_DB_CA_FILE': str(path)}, clear=True
+                ):
+                    self.assertIsNone(db.connection_settings())
+                    async with db.execution_pool() as pool:
+                        self.assertIsNone(pool)
+            create.assert_not_called()
+
     async def test_pool_configuration_tls_and_shutdown(self):
         env = ENV | {'PAPER_ORDER_DB_HOST': 'db.example.supabase.co', 'PAPER_ORDER_DB_PASSWORD': 'SENTINEL'}
         pool = AsyncMock()
