@@ -34,6 +34,13 @@ def connection_settings():
         elif host != f'db.{ref}.supabase.co':
             return None
         port, tls = 5432, ssl.create_default_context()
+        ca_file = os.getenv('PAPER_ORDER_DB_CA_FILE')
+        if ca_file:
+            try:
+                tls.load_verify_locations(cafile=ca_file)
+            except (OSError, ValueError):
+                # An explicit trust configuration must succeed before connecting.
+                return None
     return {
         'host': host,
         'port': port,
