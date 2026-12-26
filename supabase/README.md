@@ -281,12 +281,13 @@ and signing out and back in preserved the balance and creation timestamp.
 Two-account browser isolation and network-request inspection remain pending.
 The browser check did not independently inspect the raw PostgREST response.
 
-## Paper orders — local database only
+## Paper orders
 
 `20261218000000_paper_order_execution.sql` adds simulated whole-share purchases
 and sales against an existing account. The [backend integration](#paper-order-api-integration)
-uses these functions. The opt-in UI is implemented. Hosted order deployment and
-provisioning remain pending. Prices represent recorded end-of-day
+uses these functions. The opt-in UI is implemented. See the
+[grant review](#paper-account-grant-review) before hosted trading.
+Prices represent recorded end-of-day
 observations. There is no live fill, adjustment for splits or dividends,
 symbol-change handling, margin, short selling, cash top-up or reset.
 
@@ -307,7 +308,7 @@ role administration rights or bypasses RLS.
   previews, decisions and trades. It cannot edit terms, rewrite decisions or
   modify opening funding. The existing authenticated account policies still
   use `auth.uid()`. Setting the actor variable grants ordinary users nothing.
-- A future trusted backend must authenticate the user, resolve an eligible
+- The trusted backend must authenticate the user, resolve an eligible
   discovered US equity in USD and supply the exact ticker and matching Alpha
   Vantage end-of-day quote, trading date and original fetch time. The database
   validates syntax, price bounds and timing. **It trusts the execution credential
@@ -395,16 +396,13 @@ even for the status endpoint. It never executes a trade or changes balances.
 The two-second lock timeout propagates as SQLSTATE `55P03`. Roll back and
 leave recovery open on error. Return results only after commit.
 
-With the last reviewed hosted history through paper accounts, the **expected**
-pending migrations in order are
+The original order rollout required these migrations in order
 
 1. `20261218000000_paper_order_execution.sql`
 2. `20261219000000_paper_order_reconciliation.sql`
 
-An installation already on the first needs only the second. Keep trading disabled
-until both are applied and verified. Recheck hosted history, effective grants,
-role membership and the dry run under separate approval. The previous single-file
-preview predates this correction.
+An installation with both versions recorded must not reapply them. Review the
+[account grant correction](#paper-account-grant-review) separately.
 
 Authenticated users can SELECT only their own `public.paper_trades` and
 `public.paper_holdings`. Use the security-invoker functions
@@ -483,23 +481,96 @@ on status. The remaining PostgreSQL 17 creator grant to `postgres` had ADMIN
 enabled and INHERIT and SET disabled. No hosted checks were performed for
 this correction.
 
-Direct HTTP bypass checks remain pending. This database-only setup disables
-PostgREST and no local PostgREST executable or image was available. Before
-integration, use an isolated local Data API with anonymous and two authenticated
-identities. Verify foreign reads return no rows, direct writes fail, and
-private functions cannot be called even with a forged actor or price. Verify
-unchanged balances and ledger rows through a separate database session.
-SQL role tests alone do not exercise JWT handling, schema exposure or HTTP.
+### Paper account grant review
+
+On December 24, 2026 a disposable replay through `20261219000000` showed
+that `service_role` had all eight PostgreSQL 17 table privileges on both
+`public.paper_accounts` and `public.paper_opening_funding`, plus EXECUTE on
+`public.initialize_paper_account()`. The account migration left these default
+grants intact. This role bypasses RLS. MarketSim has no application use for
+these grants. The authenticated owner can read and call the initializer,
+which writes as `postgres`. The separate order function owner updates cash
+through its own column grants and policies. Foreign keys handle deletion.
+
+The proposed [sixth migration](migrations/20261224000000_restrict_paper_account_grants.sql)
+revokes only these table privileges and initializer execution from `service_role`
+in one transaction. It changes no data, RLS policies, role attributes, default
+privileges or other objects. See [Supabase's Data API grant guidance](https://supabase.com/docs/guides/api/securing-your-api).
+
+**Hosted review pending.** Before separate deployment approval, confirm the
+personal project, five prior versions, grants, function ownership and absence
+of outside service-role consumers. Check that only
+`20261224000000_restrict_paper_account_grants.sql` is pending in the dry run.
+Stop on drift. After approval and deployment, verify recorded history and
+effective table, column and function privileges (including inherited grants)
+against [the account assertions](tests/database/paper_accounts.test.sql).
+Preserve the authenticated owner grants, restricted execution roles and
+private schema exclusion. Keep trading disabled during this review.
+
+### Local HTTP isolation verification
+
+Use an empty, unlinked temporary directory and the local Docker socket only.
+Check for **no** existing `marketsim-paper-security` containers or volumes
+and unused ports 56432/56430. Stop on any conflict. The CLI may publish
+Postgres on all interfaces, so use a trusted local network. From the repository
+root, check each step before continuing.
+
+```sh
+testroot=$(mktemp -d)
+mkdir -p "$testroot/supabase/tests"
+sed -e 's/marketsim-watchlist-tests/marketsim-paper-security/' \
+    -e 's/55432/56432/' -e 's/55430/56430/' supabase/config.toml > "$testroot/supabase/config.toml"
+cp -R supabase/migrations "$testroot/supabase/"
+cp -R supabase/tests/database "$testroot/supabase/tests/"
+(cd "$testroot" && supabase db start)
+db=supabase_db_marketsim-paper-security
+docker inspect -f '{{.Name}} {{range .Mounts}}{{.Name}} {{end}}{{json .NetworkSettings.Ports}}' "$db"
+```
+
+Verify the container and volume both match `$db` and the database maps to
+56432. The database-only bootstrap reads the legacy `request.jwt.claim.sub`
+setting. Apply the official Auth schema migrations **only to this disposable
+instance** so `auth.uid()` also understands PostgREST's JSON claims. This
+one-shot command uses a synthetic test setting and starts no Auth server.
+
+```sh
+GOTRUE_JWT_SECRET="$(openssl rand -hex 32)" docker run --rm --network "container:$db" \
+  -e GOTRUE_DB_DRIVER=postgres \
+  -e GOTRUE_DB_DATABASE_URL=postgresql://supabase_auth_admin@127.0.0.1:5432/postgres \
+  -e GOTRUE_SITE_URL=http://127.0.0.1 -e API_EXTERNAL_URL=http://127.0.0.1 \
+  -e GOTRUE_JWT_SECRET \
+  public.ecr.aws/supabase/gotrue:v2.197.0 auth migrate
+docker pull public.ecr.aws/supabase/postgrest:v16.4
+(cd "$testroot" && supabase test db --local)
+backend/.venv/bin/python -B supabase/tests/paper_data_api.py
+(cd "$testroot" && supabase stop)
+```
+
+The [HTTP test](tests/paper_data_api.py) runs PostgREST on loopback inside
+the database network namespace, exposing only `public`. It signs short-lived
+synthetic test JWTs using an ephemeral key, uses no real accounts or passwords,
+and removes its fixtures and HTTP container. It exercises direct PostgREST
+paths without the gateway's `/rest/v1` prefix.
+
+On December 24 the five new assertions failed on the original grants. After
+the local upgrade all 231 pgTAP assertions passed. Initialization and order
+concurrency tests passed with the disposable container and port substituted.
+Direct HTTP checks passed for two owners and anonymous requests, including
+embedded funding, ledger pages, foreign reads, direct writes and private
+schema/RPC denials. Separate SQL sessions verified all six tables were
+unchanged after the attempts and empty after user deletion. This covers local
+PostgREST with synthetic tokens. Hosted schema exposure, gateway enforcement,
+live Auth token issuance and browser execution still require separate checks.
 
 ## Paper order API integration
 
-The [FastAPI routes](../backend/README.md#paper-orders--opt-in-backend) reuse
-the five migrations above, including the status correction. The
-paper-account deployment above does not deploy the separate order migration.
+The [FastAPI routes](../backend/README.md#paper-orders--opt-in-backend) use
+the account and order functions above. The grant correction preserves their
+contracts.
 
 Before any hosted use, separately review the order migration, role ownership,
-database TLS trust and Data API permissions. After separate approval, the
-backend will need a dedicated `marketsim_order_api` LOGIN with NOINHERIT,
+database TLS trust and Data API permissions. The backend requires a dedicated
+`marketsim_order_api` LOGIN with NOINHERIT,
 database CONNECT and only `marketsim_execution` membership with SET enabled,
 INHERIT and ADMIN disabled. No table access, elevated attributes or other
 memberships. The backend checks the session role and grants on new physical
@@ -545,6 +616,6 @@ USD cash. Direct account reads by the execution role failed as intended.
 Cancellation returned a clean connection with the same PostgreSQL process ID.
 
 The harness mocked Auth, discovery, quotes and Data API HTTP calls. It fed
-real PostgreSQL page-function JSON through the mocked transport. PostgREST
-was unavailable locally, so direct HTTP bypass and end-to-end token handling
-remain unverified. No hosted order migration or role provisioning was performed.
+real PostgreSQL page-function JSON through the mocked transport. See the
+[separate HTTP verification](#local-http-isolation-verification) for later
+local PostgREST coverage.

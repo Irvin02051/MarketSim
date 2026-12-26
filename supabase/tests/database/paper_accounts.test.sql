@@ -2,6 +2,17 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
 select no_plan();
+-- Effective privileges include rights inherited through other roles and PUBLIC.
+select ok(not has_table_privilege('service_role', t,
+    'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN'),
+    'service_role has no table rights on ' || t)
+from unnest(array['public.paper_accounts','public.paper_opening_funding']) t;
+select ok(not has_any_column_privilege('service_role', t, 'SELECT,INSERT,UPDATE,REFERENCES'),
+    'service_role has no column rights on ' || t)
+from unnest(array['public.paper_accounts','public.paper_opening_funding']) t;
+select ok(not has_function_privilege('service_role', 'public.initialize_paper_account()', 'EXECUTE'),
+    'service_role cannot call the account initializer');
+
 insert into auth.users(id) values
  ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'), ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
 

@@ -1400,8 +1400,10 @@ If the response is lost, refresh before trying again. Account requests have a
   requires `PAPER_TRADING_ENABLED=true`. Previews also require backend
   `STOCK_SEARCH_ENABLED=true`, `DISCOVERED_QUOTES_ENABLED=true` and Alpha Vantage
   configuration. Review the [database prerequisites](../supabase/README.md#paper-order-api-integration)
-  separately before enabling the workflow. Hosted order migration, restricted
-  login provisioning, live connectivity and direct HTTP Data API tests remain pending.
+  separately before enabling the workflow. The user reported successful
+  restricted-login and role checks. [Local PostgREST isolation](../supabase/README.md#local-http-isolation-verification)
+  passed separately. Hosted permission review, HTTP isolation and trading
+  verification are still pending.
 
 #### Preview, confirmation and recovery
 
@@ -1460,6 +1462,52 @@ confirmation response, changing selection and user, remounting and checking
 status. It checks receipt retention after failed reads and an empty account
 refresh, plus cash-only access with trading disabled. Live end-to-end behavior
 and a true browser reload during confirmation remain unverified.
+
+#### First hosted paper-order check
+
+Keep trading disabled until the [grant correction](../supabase/README.md#paper-account-grant-review)
+is separately approved, deployed and verified, and the simulated orders are
+authorized. Use the [private backend setup](../backend/README.md#private-order-check-configuration).
+In a separate frontend terminal use only these public Vite settings.
+
+```ini
+VITE_API_BASE_URL=http://127.0.0.1:8000
+VITE_SUPABASE_URL=https://qptlizibcvoswotrdhrh.supabase.co
+VITE_SUPABASE_PUBLISHABLE_KEY=<same project publishable key>
+VITE_AUTH_CALLBACK_URL=http://127.0.0.1:5173/auth/callback
+VITE_STOCK_SEARCH_ENABLED=true
+VITE_DISCOVERED_QUOTES_ENABLED=false
+VITE_REAL_HISTORY_ENABLED=false
+VITE_REAL_RESEARCH_ENABLED=false
+VITE_PAPER_TRADING_ENABLED=false
+```
+
+1. From `frontend/`, run `npm run dev -- --host 127.0.0.1 --port 5173 --strictPort`.
+   Use the same origin throughout. Sign in to the intended existing account
+   at `http://127.0.0.1:5173/login`. Visit `/paper-trading`, record cash and
+   the opening entry, and stop if the expected account is missing.
+2. For the approved run only, change both trading flags to `true` in their
+   respective processes and restart them. Record initial holdings and trade
+   history. Keep the standalone quote panel off. Search and preview can use
+   provider quota. Ledger reads do not.
+3. On `/stocks/search`, search IBM and explicitly select the matching US
+   equity in USD. Choose **Buy**, one whole share, then **Preview simulated
+   order**. Verify the exact symbol, side, quantity, Alpha Vantage end-of-day
+   price, trading date, retrieval time, expiration, zero fees, cent-rounded
+   total and sufficient cash. Stop if anything is unexpected or expired.
+4. Click **Confirm simulated buy** once. Require an executed receipt. Record
+   the receipt ID and verify one new trade, one more share and cash reduced by
+   the displayed total. Refresh before proceeding if any read failed.
+5. Dismiss the result. Use the same selection (search again if expired),
+   choose **Sell** for one share and review a new preview independently.
+   Confirm once. Require a distinct executed receipt and a second new trade.
+   Refresh `/paper-trading`. Shares should return to the starting quantity
+   (no row at zero). Cash should equal starting cash minus the buy total plus
+   the sell total. The opening entry must remain unchanged.
+6. For either uncertain confirmation stop and use **Check order status** in
+   the same tab and account. Never repeat the order to resolve uncertainty.
+   These simulated trades persist even if the net share change is zero.
+   Return both flags to `false` and stop the test processes when finished.
 
 #### Manual checklist for a separately approved test environment
 
