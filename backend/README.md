@@ -2214,5 +2214,44 @@ marketsim_execution` changed `current_user` while `session_user` remained
 `marketsim_order_api` and the connection closed.
 
 The check accessed no financial records and called no account or order
-functions. Live hosted paper-order execution, HTTP Data API isolation and
-browser verification of the trading flow remain pending.
+functions. [Direct HTTP isolation](../supabase/README.md#local-http-isolation-verification)
+passed locally with synthetic JWTs. The [grant correction](../supabase/README.md#paper-account-grant-review)
+still needs hosted review and deployment. Hosted Data API isolation, paper-order
+execution and browser verification remain pending.
+
+### Private order check configuration
+
+Keep orders disabled during security review. For a later approved check, use
+the following backend process settings from `backend/`. Supply the publishable
+key, Alpha Vantage key and restricted login password privately through a
+password manager or hidden prompts. Never put secrets in command arguments.
+
+```ini
+SUPABASE_URL=https://qptlizibcvoswotrdhrh.supabase.co
+SUPABASE_PUBLISHABLE_KEY=<project publishable key>
+PAPER_ORDER_DB_HOST=aws-0-us-east-1.pooler.supabase.com
+PAPER_ORDER_DB_PASSWORD=<marketsim_order_api password>
+PAPER_ORDER_DB_CA_FILE=/Users/irvin/.postgresql/marketsim-supabase-ca.crt
+PAPER_ORDER_LOCAL_TEST=false
+ALPHA_VANTAGE_API_KEY=<private provider key>
+MARKET_DATA_PROVIDER=demo
+RESEARCH_ENABLED=false
+REAL_RESEARCH_ENABLED=false
+REAL_HISTORY_ENABLED=false
+STOCK_SEARCH_ENABLED=true
+DISCOVERED_QUOTES_ENABLED=true
+PAPER_TRADING_ENABLED=false
+```
+
+The CA path is specific to the verified local Mac. Keep certificate and
+hostname verification enabled. The legacy quote mode stays fictional while
+discovery and explicit previews use Alpha Vantage. Start one local worker
+with the settings already in its environment.
+
+```sh
+.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+```
+
+Only after separate authorization for the two simulated trades, change
+`PAPER_TRADING_ENABLED` to `true` for that process and follow the
+[browser checklist](../frontend/README.md#first-hosted-paper-order-check).

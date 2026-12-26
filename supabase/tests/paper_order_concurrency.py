@@ -36,8 +36,8 @@ def verify_target():
     ], text=True).split()
     if (identity[:2] != ["/" + CONTAINER, CONTAINER] or set(identity[2:]) != {"55432"}):
         raise RuntimeError("Unexpected test database, volume or port")
-    if sql("select max(version) from supabase_migrations.schema_migrations;") != "20261219000000":
-        raise RuntimeError("Expected the paper order reconciliation migration")
+    if sql("select max(version) from supabase_migrations.schema_migrations;") != "20261224000000":
+        raise RuntimeError("Expected the paper account grant restriction migration")
 
 
 def initialize(user):
