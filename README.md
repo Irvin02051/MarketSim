@@ -14,6 +14,9 @@ for private local development.
   local sign-out, a protected Account page, and explicit backend identity verification.
 - **Personal watchlists:** authenticated add/list/remove, duplicate handling, and
   PostgreSQL ownership policies. The dashboard's sample watchlist remains separate.
+- **Opt-in paper trading** lets signed-in users preview and confirm whole-share
+  simulated orders with virtual cash at recorded end-of-day prices. See the
+  [user-reported IBM browser check](frontend/README.md#hosted-ibm-paper-trading-verification).
 - **Quotes and charts:** labeled fictional quotes and 2024–2025 synthetic weekday
   history, interactive closing-price charts, and optional Alpha Vantage end-of-day data.
 - **Descriptive statistics:** price change, 20/50-observation moving averages, and
@@ -171,10 +174,10 @@ GitHub setting; a local pass alone does not establish a hosted pass.
 
 ## Status and future work
 
-Research, charts, identity verification and personal watchlists are implemented.
-Paper trading, portfolio accounting, forecasting, broader stock coverage and public
-deployment are **not completed features**. Future work requires separate scope and
-validation, including data rights and appropriate safeguards.
+Research, charts, identity verification, personal watchlists and simulated
+orders are implemented. Full portfolio accounting, forecasting, broader stock
+coverage and public deployment remain future work. Each requires separate
+scope and validation, including data rights and appropriate safeguards.
 
 MarketSim is an educational application. Its fictional examples and raw descriptive
 statistics are not financial advice or guarantees of market-data accuracy.

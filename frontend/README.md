@@ -1402,8 +1402,7 @@ If the response is lost, refresh before trying again. Account requests have a
   configuration. Review the [database prerequisites](../supabase/README.md#paper-order-api-integration)
   separately before enabling the workflow. The user reported successful
   restricted-login and role checks. [Local PostgREST isolation](../supabase/README.md#local-http-isolation-verification)
-  passed separately. Hosted permission review, HTTP isolation and trading
-  verification are still pending.
+  passed separately. Hosted two-user isolation remains unverified.
 
 #### Preview, confirmation and recovery
 
@@ -1460,14 +1459,34 @@ env -i PATH="$PATH" HOME="$HOME" node tests/run-paper-browser.mjs
 The mounted test exercises duplicate clicks, editing the side, losing the
 confirmation response, changing selection and user, remounting and checking
 status. It checks receipt retention after failed reads and an empty account
-refresh, plus cash-only access with trading disabled. Live end-to-end behavior
-and a true browser reload during confirmation remain unverified.
+refresh, plus cash-only access with trading disabled. Recovery during a live
+confirmation, including reloading while it is in flight, remains unverified.
+
+#### Hosted IBM paper-trading verification
+
+On December 30, 2026, the user reported one browser check against the hosted
+paper account. Both simulated orders used the same Alpha Vantage end-of-day
+snapshot and produced distinct receipts.
+
+| Order | Total (USD) | Cash after execution (USD) |
+|---|---:|---:|
+| Buy 1 IBM share | 285.59 | 99714.41 |
+| Sell 1 IBM share | 285.59 | 100000.00 |
+
+IBM holdings returned to zero. Opening funding and the account creation
+timestamp stayed unchanged. The user navigated to `/paper-trading` and
+reloaded the page. It still showed `100000.00` USD in cash, zero holdings
+and both trades.
+
+This single check did not test isolation between hosted users or recovery
+after a lost confirmation. It does not establish comprehensive browser
+coverage, real-time pricing or general provider reliability.
 
 #### First hosted paper-order check
 
-Keep trading disabled until the [grant correction](../supabase/README.md#paper-account-grant-review)
-is separately approved, deployed and verified, and the simulated orders are
-authorized. Use the [private backend setup](../backend/README.md#private-order-check-configuration).
+For a repeat check, verify the [grant correction](../supabase/README.md#paper-account-grant-review)
+and keep trading disabled until the simulated orders are authorized.
+Use the [private backend setup](../backend/README.md#private-order-check-configuration).
 In a separate frontend terminal use only these public Vite settings.
 
 ```ini

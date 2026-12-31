@@ -492,20 +492,16 @@ these grants. The authenticated owner can read and call the initializer,
 which writes as `postgres`. The separate order function owner updates cash
 through its own column grants and policies. Foreign keys handle deletion.
 
-The proposed [sixth migration](migrations/20261224000000_restrict_paper_account_grants.sql)
+The [sixth migration](migrations/20261224000000_restrict_paper_account_grants.sql)
 revokes only these table privileges and initializer execution from `service_role`
 in one transaction. It changes no data, RLS policies, role attributes, default
 privileges or other objects. See [Supabase's Data API grant guidance](https://supabase.com/docs/guides/api/securing-your-api).
 
-**Hosted review pending.** Before separate deployment approval, confirm the
-personal project, five prior versions, grants, function ownership and absence
-of outside service-role consumers. Check that only
-`20261224000000_restrict_paper_account_grants.sql` is pending in the dry run.
-Stop on drift. After approval and deployment, verify recorded history and
-effective table, column and function privileges (including inherited grants)
-against [the account assertions](tests/database/paper_accounts.test.sql).
-Preserve the authenticated owner grants, restricted execution roles and
-private schema exclusion. Keep trading disabled during this review.
+**Hosted deployment verified.** All six migrations were recorded and the
+post-deployment dry run showed no pending migrations. Catalog checks confirmed
+that `service_role` had no effective privileges on either table and could not
+execute the initializer. Authenticated access, RLS policies, execution-role
+permissions and restricted-login membership remained unchanged.
 
 ### Local HTTP isolation verification
 
@@ -559,8 +555,10 @@ Direct HTTP checks passed for two owners and anonymous requests, including
 embedded funding, ledger pages, foreign reads, direct writes and private
 schema/RPC denials. Separate SQL sessions verified all six tables were
 unchanged after the attempts and empty after user deletion. This covers local
-PostgREST with synthetic tokens. Hosted schema exposure, gateway enforcement,
-live Auth token issuance and browser execution still require separate checks.
+PostgREST with synthetic tokens. In a separate [December 30, 2026 IBM browser
+check](../frontend/README.md#hosted-ibm-paper-trading-verification), the user
+reported that cash, zero holdings and both trades persisted after reload.
+Direct hosted Data API isolation between two users remains unverified.
 
 ## Paper order API integration
 

@@ -2216,8 +2216,13 @@ marketsim_execution` changed `current_user` while `session_user` remained
 The check accessed no financial records and called no account or order
 functions. [Direct HTTP isolation](../supabase/README.md#local-http-isolation-verification)
 passed locally with synthetic JWTs. The [grant correction](../supabase/README.md#paper-account-grant-review)
-still needs hosted review and deployment. Hosted Data API isolation, paper-order
-execution and browser verification remain pending.
+was deployed and verified on the hosted project.
+
+In one [hosted browser check on December 30, 2026](../frontend/README.md#hosted-ibm-paper-trading-verification),
+the user reported distinct receipts for a simulated one-share IBM buy and
+sale using the same end-of-day snapshot. Both trades persisted after reload.
+Hosted two-user isolation and recovery after an uncertain confirmation
+remain unverified.
 
 ### Private order check configuration
 
